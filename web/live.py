@@ -22,6 +22,7 @@ import pandas as pd
 
 from sim import config as C, data as D, cards as CARDS, labels as LAB
 from sim import llm as LLM
+from sim.news import OfficialNews
 from web import orderflow as OF
 from sim.engine import EpisodeRunner
 from sim.ai_decider import AIDecider
@@ -31,6 +32,7 @@ from . import binance_spot as SPOT
 from . import heat as HEAT
 from . import mt5_feed as MT5
 from . import tradingview_feed as TV
+from .binance_kline_ws import KlineStream
 from . import live_checkpoint as checkpoint
 
 ROOT = C.ROOT
@@ -233,6 +235,8 @@ class LiveEngine:
         self._stop_event = threading.Event()
         self._threads = []
         self._capture_stream = None
+        self._kline_stream = None
+        self._kline_stream_key = None
         if instance_id:
             settings_path = None  # 多路设置由管理器统一持久化
         self.settings_path = settings_path       # None = 不存盘（测试用）
@@ -335,6 +339,9 @@ class LiveEngine:
             stream = self._capture_stream
         if stream is not None:
             stream.stop()
+        if self._kline_stream is not None:
+            self._kline_stream.stop()
+            self._kline_stream = None
         for feed in self._heat_feeds.values():
             feed.stop()
         deadline = time.monotonic() + 1
@@ -648,6 +655,7 @@ class LiveEngine:
             self._poll_wakeup.clear()
             try:
                 self._apply_switch()
+                self._ensure_kline_stream()
                 if self.m15 is None:
                     self._bootstrap()
                     h1_tick = 2 if self.source == "tradingview" else 20
@@ -663,6 +671,29 @@ class LiveEngine:
                     )
             delay = 15 if self.source == "tradingview" else (5 if self.m15 is None else POLL_SEC)
             self._poll_wakeup.wait(delay)
+
+    def _ensure_kline_stream(self):
+        key = (self.source, self.symbol, self.interval)
+        if key == self._kline_stream_key:
+            return
+        if self._kline_stream is not None:
+            self._kline_stream.stop()
+            self._kline_stream = None
+        self._kline_stream_key = key
+        if self.source in _BINANCE_SOURCES:
+            self._kline_stream = KlineStream(
+                self.symbol, self.interval, spot=self.source == DEFAULT_SOURCE,
+                on_bar=self._on_kline_ws)
+            self._kline_stream.start()
+
+    def _on_kline_ws(self, bar: dict):
+        """Update the forming bar immediately. REST still owns closed-bar ingestion."""
+        with self.lock:
+            if bar.get("closed"):
+                self._poll_wakeup.set()
+                return
+            self.forming = {k: v for k, v in bar.items() if k != "closed"}
+            self.price = float(bar["close"])
 
     # ---------------- AI 决策线程 ----------------
     def _worker_loop(self):
@@ -1049,6 +1080,9 @@ class LiveEngine:
         self.ai.stream_factory = self._make_sink     # 每次调用模型写入当前段，重试并进来
         self.ai.stream_end = self._flush_stream
         self.ai.market_provider = self._market_context
+        self.news = getattr(self, "news", None) or OfficialNews()
+        self.ai.news_provider = lambda phase: self.news.summary(
+            model=LLM.news_model(), effort=LLM.news_reasoning_effort())
         self.ai.flow_enabled = lambda: bool(self.orderflow_on)
         # 本地历史报价属于固定品种和周期，不能用于实时行情的同根先后判定。
         self.runner = EpisodeRunner(self.ai, self._next_id(), use_ticks=False)
@@ -1157,7 +1191,9 @@ class LiveEngine:
         if isinstance(m, dict) and ("base" in m or "model" in m or "key" in m):
             try:
                 LLM.set_overrides(base=m.get("base"), model=m.get("model"),
-                                  key=m.get("key"), reasoning_effort=m.get("reasoning_effort"))
+                                  key=m.get("key"), reasoning_effort=m.get("reasoning_effort"),
+                                  news_model=m.get("news_model"),
+                                  news_reasoning_effort=m.get("news_reasoning_effort"))
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
             changed.append("模型")
@@ -1473,6 +1509,7 @@ class LiveEngine:
                     "reason": plan.reason, "skip": plan.skip,
                     "upper_band": list(ub) if ub else None,
                     "lower_band": list(lb) if lb else None},
+                "news_summary": getattr(self.ai, "news_summary", "") if self.ai else "",
                 "position": pos_v,
                 "pending": pend_v,
                 "tentative_fill": tent,

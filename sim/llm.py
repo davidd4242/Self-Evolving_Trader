@@ -20,10 +20,13 @@ OVERRIDE_BASE = ""
 OVERRIDE_MODEL = ""
 OVERRIDE_KEY = ""
 OVERRIDE_REASONING_EFFORT = ""
+OVERRIDE_NEWS_MODEL = ""
+OVERRIDE_NEWS_REASONING_EFFORT = ""
 
 
 def _load_overrides() -> None:
     global OVERRIDE_BASE, OVERRIDE_MODEL, OVERRIDE_KEY, OVERRIDE_REASONING_EFFORT
+    global OVERRIDE_NEWS_MODEL, OVERRIDE_NEWS_REASONING_EFFORT
     try:
         data = json.loads(_CFG_FILE.read_text(encoding="utf-8"))
         try:
@@ -35,14 +38,20 @@ def _load_overrides() -> None:
         OVERRIDE_MODEL = (data.get("model") or "").strip()
         OVERRIDE_KEY = (data.get("key") or "").strip()
         OVERRIDE_REASONING_EFFORT = (data.get("reasoning_effort") or "").strip()
+        OVERRIDE_NEWS_MODEL = (data.get("news_model") or "").strip()
+        OVERRIDE_NEWS_REASONING_EFFORT = (data.get("news_reasoning_effort") or "").strip()
     except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError):
         OVERRIDE_BASE = OVERRIDE_MODEL = OVERRIDE_KEY = OVERRIDE_REASONING_EFFORT = ""
+        OVERRIDE_NEWS_MODEL = OVERRIDE_NEWS_REASONING_EFFORT = ""
 
 
 def set_overrides(base: str | None = None, model: str | None = None,
-                  key: str | None = None, reasoning_effort: str | None = None) -> None:
+                  key: str | None = None, reasoning_effort: str | None = None,
+                  news_model: str | None = None,
+                  news_reasoning_effort: str | None = None) -> None:
     """Set model settings after validating the endpoint domain."""
     global OVERRIDE_BASE, OVERRIDE_MODEL, OVERRIDE_KEY, OVERRIDE_REASONING_EFFORT
+    global OVERRIDE_NEWS_MODEL, OVERRIDE_NEWS_REASONING_EFFORT
     previous = _base()
     if base is not None:
         normalized = validate_base(base) if base.strip() else ""
@@ -59,10 +68,19 @@ def set_overrides(base: str | None = None, model: str | None = None,
         if effort not in {"", "low", "medium", "high"}:
             raise ValueError("推理强度必须是 low、medium 或 high")
         OVERRIDE_REASONING_EFFORT = effort
+    if news_model is not None:
+        OVERRIDE_NEWS_MODEL = news_model.strip()
+    if news_reasoning_effort is not None:
+        effort = news_reasoning_effort.strip().lower()
+        if effort not in {"", "low", "medium", "high"}:
+            raise ValueError("新闻推理强度必须是 low、medium 或 high")
+        OVERRIDE_NEWS_REASONING_EFFORT = effort
     _CFG_FILE.parent.mkdir(parents=True, exist_ok=True)
     _CFG_FILE.write_text(json.dumps(
         {"base": OVERRIDE_BASE, "model": OVERRIDE_MODEL, "key": OVERRIDE_KEY,
-         "reasoning_effort": OVERRIDE_REASONING_EFFORT},
+         "reasoning_effort": OVERRIDE_REASONING_EFFORT,
+         "news_model": OVERRIDE_NEWS_MODEL,
+         "news_reasoning_effort": OVERRIDE_NEWS_REASONING_EFFORT},
         ensure_ascii=False, indent=2), encoding="utf-8")
     os.chmod(_CFG_FILE, 0o600)
 
@@ -85,6 +103,14 @@ def _reasoning_effort() -> str:
     return OVERRIDE_REASONING_EFFORT or os.environ.get("CODEX_REASONING_EFFORT", "high").strip().lower()
 
 
+def news_model() -> str:
+    return OVERRIDE_NEWS_MODEL or os.environ.get("NEWS_MODEL", "gpt-6.2-sol").strip()
+
+
+def news_reasoning_effort() -> str:
+    return OVERRIDE_NEWS_REASONING_EFFORT or os.environ.get("NEWS_REASONING_EFFORT", "low").strip().lower()
+
+
 def _key(base: str) -> str:
     if OVERRIDE_KEY and base.rstrip("/") == _base().rstrip("/"):
         return OVERRIDE_KEY
@@ -103,6 +129,8 @@ def model_config() -> dict:
             "is_custom": bool(OVERRIDE_BASE or OVERRIDE_MODEL or OVERRIDE_KEY),
             "allowed_domains": sorted(allowed_domains()),
             "reasoning_effort": _reasoning_effort(),
+            "news_model": news_model(),
+            "news_reasoning_effort": news_reasoning_effort(),
             "backend": "codex-cli" if base == CODEX_CLI_BASE else "http"}
 
 
@@ -138,16 +166,19 @@ def _post(payload: dict, base: str, retries: int = 3):
 def chat(system: str, user: str, max_tokens: int | None = 2048,
          temperature: float = 0.7, reasoning_effort: str = "low",
          retries: int = 3, *, diagnostics: dict | None = None,
-         candidate_parser=None) -> tuple[str, dict]:
-    payload = {"model": _model(), "messages": [
+         candidate_parser=None, model_override: str | None = None,
+         reasoning_effort_override: str | None = None) -> tuple[str, dict]:
+    selected_model = model_override or _model()
+    selected_effort = reasoning_effort_override or reasoning_effort
+    payload = {"model": selected_model, "messages": [
         {"role": "system", "content": system}, {"role": "user", "content": user}],
-        "temperature": temperature, "reasoning_effort": reasoning_effort}
+        "temperature": temperature, "reasoning_effort": selected_effort}
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
     base = _base()
     if base == CODEX_CLI_BASE:
-        content = codex_cli.run(system, user, model=_model(),
-                                 reasoning_effort=_reasoning_effort())
+        content = codex_cli.run(system, user, model=selected_model,
+                                 reasoning_effort=reasoning_effort_override or _reasoning_effort())
         usage, finish, reasoning_chars = {}, "stop", 0
     else:
         content, usage, finish, reasoning_chars = _post(payload, base, retries)
@@ -165,18 +196,21 @@ STREAM_SINK = None
 def chat_stream(system: str, user: str, max_tokens: int | None = 2048,
                 temperature: float = 0.3, reasoning_effort: str = "low",
                 on_piece=None, *, diagnostics: dict | None = None,
-                candidate_parser=None) -> tuple[str, dict]:
+                candidate_parser=None, model_override: str | None = None,
+                reasoning_effort_override: str | None = None) -> tuple[str, dict]:
     sink = on_piece or STREAM_SINK
-    payload = {"model": _model(), "messages": [
+    selected_model = model_override or _model()
+    selected_effort = reasoning_effort_override or reasoning_effort
+    payload = {"model": selected_model, "messages": [
         {"role": "system", "content": system}, {"role": "user", "content": user}],
-        "temperature": temperature, "reasoning_effort": reasoning_effort,
+        "temperature": temperature, "reasoning_effort": selected_effort,
         "stream": True, "stream_options": {"include_usage": True}}
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
     base = _base()
     if base == CODEX_CLI_BASE:
-        text = codex_cli.run(system, user, model=_model(),
-                              reasoning_effort=_reasoning_effort())
+        text = codex_cli.run(system, user, model=selected_model,
+                              reasoning_effort=reasoning_effort_override or _reasoning_effort())
         if sink:
             sink(text, "content")
         if diagnostics is not None:

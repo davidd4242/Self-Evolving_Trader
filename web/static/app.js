@@ -25,10 +25,25 @@
   };
   const hm = t => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const mdhm = t => { const d = new Date(t * 1000); return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(t)}`; };
-  const fx = (v, d = 2) => (v === null || v === undefined || v === 0 || isNaN(v)) ? "—" : Number(v).toFixed(d);
-  const esc = s => String(s ?? "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  // 价格小数位：按行情数据推断（见 noteDigits），低价品种不再被截成两位。
+  let digits = 2;
+  const decimalsOf = v => {
+    const n = Number(v);
+    if (v == null || !isFinite(n)) return 0;
+    const cap = Math.abs(n) >= 1000 ? 3 : Math.abs(n) >= 10 ? 5 : 8;
+    return (n.toFixed(cap).replace(/0+$/, "").split(".")[1] || "").length;
+  };
+  const fmtVol = v => {
+    const a = Math.abs(v);
+    return a >= 1e9 ? (v / 1e9).toFixed(1) + "B" : a >= 1e6 ? (v / 1e6).toFixed(1) + "M"
+      : a >= 1e4 ? (v / 1e3).toFixed(1) + "K" : a >= 100 ? v.toFixed(0) : v.toFixed(2);
+  };
+  const fx = (v, d = digits) => (v === null || v === undefined || v === 0 || isNaN(v)) ? "—" : Number(v).toFixed(d);
+  const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
   /* ---------------- 图表 ---------------- */
+  // 刻度类型 <3 表示跨天/月/年，带上日期，否则只显示时分
+  const tickLabel = (t, type) => type < 3 ? mdhm(t) : hm(t);
   function makeChart(el, opts = {}) {
     return LW.createChart(el, Object.assign({
       autoSize: true,
@@ -38,11 +53,11 @@
       rightPriceScale: { borderColor: "rgba(120,190,235,0.14)", scaleMargins: { top: 0.08, bottom: 0.08 } },
       timeScale: { borderColor: "rgba(120,190,235,0.14)", rightOffset: 14, barSpacing: 8,
                    timeVisible: true, secondsVisible: false,
-                   tickMarkFormatter: t => hm(t) },
+                   tickMarkFormatter: tickLabel, tickMarkMaxCharacterLength: 11 },
       crosshair: { mode: LW.CrosshairMode.Normal,
                    vertLine: { color: "rgba(94,234,212,0.35)", labelBackgroundColor: "#0d9488" },
                    horzLine: { color: "rgba(94,234,212,0.35)", labelBackgroundColor: "#0d9488" } },
-      localization: { timeFormatter: t => mdhm(t), priceFormatter: p => p.toFixed(2) },
+      localization: { timeFormatter: t => mdhm(t), priceFormatter: p => p.toFixed(digits) },
     }, opts));
   }
   const candleOpts = { upColor: C.up, downColor: C.down, borderUpColor: C.up, borderDownColor: C.down,
@@ -53,7 +68,9 @@
   const m15e = m15.addLineSeries({ color: C.ema, lineWidth: 2, priceLineVisible: false,
                                    lastValueVisible: false, crosshairMarkerVisible: false });
   const h1 = makeChart($("h1Chart"), { timeScale: { borderColor: "rgba(120,190,235,0.14)", rightOffset: 8,
-                       barSpacing: 6, timeVisible: true, tickMarkFormatter: t => hm(t) } });
+                       barSpacing: 6, timeVisible: true, tickMarkFormatter: tickLabel, tickMarkMaxCharacterLength: 11 },
+                       localization: { timeFormatter: t => mdhm(t),
+                                       priceFormatter: p => subMode === "vol" ? fmtVol(p) : p.toFixed(digits) } });
   const h1c = h1.addCandlestickSeries(candleOpts);
   const h1e = h1.addLineSeries({ color: C.ema, lineWidth: 2, priceLineVisible: false,
                                  lastValueVisible: false, crosshairMarkerVisible: false });
@@ -126,6 +143,32 @@
   });
   applySubMode();
 
+  // 主图和副图的价格刻度保持同宽，上下两张图的同一根 K 线才会对齐
+  let axisW = 0;
+  const setAxisWidth = w => {
+    axisW = w;
+    [m15, h1].forEach(c => c.priceScale("right").applyOptions({ minimumWidth: w }));
+  };
+  function syncAxisWidth() {
+    const w = Math.max(m15.priceScale("right").width(), h1.priceScale("right").width());
+    if (w <= axisW) return;
+    setAxisWidth(w);
+    requestAnimationFrame(() => {
+      const r = subMode === "vol" && m15.timeScale().getVisibleLogicalRange();
+      if (r) h1.timeScale().setVisibleLogicalRange(r);
+    });
+  }
+  function setDigits(n) {
+    if (n === digits) return;
+    digits = n;
+    const priceFormat = { type: "price", precision: n, minMove: Number((10 ** -n).toFixed(n)) };
+    [m15c, m15e, h1c, h1e].forEach(x => x.applyOptions({ priceFormat }));
+    heatSig = ""; tlSig = "";
+  }
+  const noteDigits = values => setDigits(values.reduce((d, v) => Math.max(d, decimalsOf(v)), digits));
+  // 首屏根数随宽度变化，窄屏不把 150 根挤成一团
+  const fitBars = (el, max) => Math.max(40, Math.min(max, Math.round($(el).clientWidth / 6.2)));
+
   let barTimes = new Set();
   let lastM15Len = 0, lastM15T = 0, firstLoad = true, lastBarT = 0, lastMarket = "";
 
@@ -170,6 +213,7 @@
     const m = d.m15.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close }));
     const lastT = m.length ? m[m.length - 1].time : 0;
     if (m.length !== lastM15Len || lastT !== lastM15T) {
+      noteDigits(m.slice(-80).flatMap(b => [b.open, b.high, b.low, b.close]));
       m15c.setData(m);
       m15e.setData(d.m15.filter(b => b.ema20 != null).map(b => ({ time: b.time, value: b.ema20 })));
       lastM15Len = m.length; lastM15T = lastT;
@@ -179,10 +223,10 @@
       lastForming = d.forming || null; lastFormingH1 = d.forming_h1 || null;
       renderSubBars();
       if (firstLoad) {
-        m15.timeScale().setVisibleLogicalRange({ from: m.length - 150, to: m.length + 14 });
+        const n = fitBars("m15Chart", 150), range = { from: m.length - n, to: m.length + Math.round(n / 10.7) };
+        m15.timeScale().setVisibleLogicalRange(range);
         h1.timeScale().setVisibleLogicalRange(subMode === "vol"
-          ? { from: m.length - 150, to: m.length + 14 }
-          : { from: d.h1.length - 120, to: d.h1.length + 8 });
+          ? range : { from: d.h1.length - fitBars("h1Chart", 120), to: d.h1.length + 8 });
         firstLoad = false;
       }
     }
@@ -215,6 +259,7 @@
     curPlan = null;
     HEAT = null;
     tlSig = "";
+    setDigits(2); setAxisWidth(0);
   }
 
   /* ---------- 价位线（挂单/持仓）与事件标记 ---------- */
@@ -270,6 +315,7 @@
   const ov = $("m15Overlay"), octx = ov.getContext("2d");
   let curPlan = null;
   function drawOverlay() {
+    syncAxisWidth();
     const box = ov.getBoundingClientRect(), dpr = devicePixelRatio || 1;
     if (ov.width !== Math.round(box.width * dpr) || ov.height !== Math.round(box.height * dpr)) {
       ov.width = Math.round(box.width * dpr); ov.height = Math.round(box.height * dpr);
@@ -294,7 +340,7 @@
           octx.strokeStyle = color; octx.globalAlpha = .85; octx.setLineDash([6, 4]); octx.lineWidth = 1.2;
           octx.beginPath(); octx.moveTo(0, yc); octx.lineTo(paneW, yc); octx.stroke(); octx.setLineDash([]);
           octx.globalAlpha = 1;
-          const txt = `${label} ${price.toFixed(2)}`;
+          const txt = `${label} ${price.toFixed(digits)}`;
           const tw = octx.measureText(txt).width;
           octx.fillStyle = "rgba(5,9,16,0.85)";
           octx.fillRect(6, yc - 17, tw + 12, 15);
@@ -444,7 +490,7 @@
         hctx.strokeStyle = "rgba(251,191,36,0.75)"; hctx.lineWidth = 1; hctx.setLineDash([5, 4]);
         hctx.beginPath(); hctx.moveTo(0, yp); hctx.lineTo(paneW, yp); hctx.stroke(); hctx.setLineDash([]);
         hctx.font = "600 10.5px JetBrains Mono, monospace";
-        const txt = `POC ${vp.poc.toFixed(2)}`, tw = hctx.measureText(txt).width;
+        const txt = `POC ${vp.poc.toFixed(digits)}`, tw = hctx.measureText(txt).width;
         hctx.fillStyle = "rgba(5,9,16,0.85)"; hctx.fillRect(paneW - tw - 14, yp - 8, tw + 10, 15);
         hctx.fillStyle = "#fbbf24"; hctx.fillText(txt, paneW - tw - 9, yp + 3);
       }
@@ -481,7 +527,8 @@
     pane.innerHTML = '<div class="stream-empty" id="streamEmpty">等待当前市场的分析…</div>';
     $('summaryText').textContent = '等待第一次决策…';
     $('streamSub').textContent = '等待下一根';
-    $('posDot').classList.remove('on');
+    $('posDot').classList.remove('on'); $('posDotM').classList.remove('on');
+    $('aiToggle').disabled = true; unsaved.clear();
     ['decCards', 'tab-position', 'tab-timeline', 'tab-settings', 'hiTf', 'tfChip', 'marketSource',
       'baseTag', 'highTag', 'cdLabel'].forEach(id => $(id).replaceChildren());
     ['symName', 'price', 'cdNum'].forEach(id => $(id).textContent = '—');
@@ -540,7 +587,7 @@
   async function changeMarkets(path, method, body) {
     if (!activeId || mutating) return;
     mutating = true; marketVersion++;
-    $('marketStrip').inert = $('main').inert = $('aiPill').disabled = $('marketForm').inert = true;
+    $('marketStrip').inert = $('main').inert = $('aiToggle').disabled = $('marketForm').inert = true;
     $('marketError').textContent = '';
     try {
       const res = await fetch('/api/markets' + path, { method, headers: { 'Content-Type': 'application/json' },
@@ -550,14 +597,14 @@
       if (marketDialog.open) marketDialog.close();
       if (data.active !== activeId) resetView(data.active);
       renderMarkets(data);
-      if (body) toast(`已新增 ${data.added} 个市场，跳过重复 ${data.skipped} 个`);
+      if (body) toast(`已新增 ${data.added} 个市场，跳过重复 ${data.skipped} 个`, "ok");
     } catch (err) {
       const message = err.message || '市场操作失败，请重试';
       if (marketDialog.open) $('marketError').textContent = message;
       else toast(message);
     } finally {
       mutating = false;
-      $('marketStrip').inert = $('main').inert = $('aiPill').disabled = $('marketForm').inert = false;
+      $('marketStrip').inert = $('main').inert = $('aiToggle').disabled = $('marketForm').inert = false;
       loadState();
     }
   }
@@ -682,6 +729,8 @@
       applyHeatToggle(isBinanceSource(s.source));
     }
     S = s;
+    $("aiToggle").disabled = false;
+    if (s.ai) renderToggle(s.ai.paused);
     if (first) {
       if (id) loadMarkets();
       connectStream();
@@ -701,11 +750,9 @@
       $("cdLabel").textContent = s.interval ? `${s.interval} 收盘` : "本根收盘";
       const cdBox = $("cdNum").closest(".countdown");
       if (cdBox) cdBox.title = s.interval ? `距本根 ${s.interval} 收盘` : "距本根收盘";
-      $("aiPill").title = s.error || "正在连接行情…";
       setAi({ err: s.error || "正在连接行情…" });
       return;
     }
-    $("aiPill").title = "";
     renderTop(s);
     curPlan = s.plan && s.ai.phase !== "skipping" ? s.plan : null;
     setPriceLines(s);
@@ -714,8 +761,16 @@
     if (s.error && !s.connectivity_failed) toast(s.error);
   }
 
+  function renderToggle(paused) {
+    const btn = $("aiToggle"), text = paused ? "继续" : "暂停";
+    btn.classList.toggle("paused", !!paused);
+    btn.title = paused ? "继续 AI 分析" : "暂停 AI 分析";
+    if ($("aiToggleText").textContent !== text) $("aiToggleText").textContent = text;
+  }
+
   function setAi({ main, sub, cls = "", err }) {
     const pill = $("aiPill");
+    pill.title = err || `${main} · ${sub}`;
     pill.className = "ai-pill " + (err ? "err" : cls);
     $("aiMain").textContent = err ? "连接异常" : main;
     $("aiSub").textContent = err ? err.slice(0, 24) : sub;
@@ -730,10 +785,11 @@
       if (t1) t1.textContent = ""; if (zn) zn.textContent = "";
       return;
     }
+    const pts = v => v.toFixed(Math.max(1, digits - 1));
     const mt = s.min_tp1_atr != null ? s.min_tp1_atr : (CFG.min_tp1_atr || 0);
     const am = s.atr_mult != null ? s.atr_mult : (CFG.atr_mult || 0);
-    if (t1) t1.textContent = `当前 ATR≈${atr.toFixed(2)}，${mt}×ATR≈${(mt * atr).toFixed(1)} 点`;
-    if (zn) zn.textContent = `当前区间带宽≈${(2 * am * atr).toFixed(1)} 点`;
+    if (t1) t1.textContent = `当前 ATR≈${atr.toFixed(digits)}，${mt}×ATR≈${pts(mt * atr)} 点`;
+    if (zn) zn.textContent = `当前区间带宽≈${pts(2 * am * atr)} 点`;
   }
 
   function renderTop(s) {
@@ -742,7 +798,8 @@
     $("hiTf").textContent = s.high_interval ? " · 大周期 " + s.high_interval : "";
     const pe = $("price");
     if (s.price != null) {
-      pe.textContent = Number(s.price).toFixed(2);
+      noteDigits([s.price]);
+      pe.textContent = Number(s.price).toFixed(digits);
       if (lastPrice !== null && s.price !== lastPrice) {
         pe.classList.remove("up", "down"); void pe.offsetWidth;
         pe.classList.add(s.price > lastPrice ? "up" : "down");
@@ -750,7 +807,7 @@
       lastPrice = s.price;
     }
     const a = s.ai;
-    if (a.paused) setAi({ main: "AI 已暂停", sub: "点击继续", cls: "paused" });
+    if (a.paused) setAi({ main: "AI 已暂停", sub: "点「继续」恢复", cls: "paused" });
     else if (a.recovering) setAi({ main: "恢复模拟局", sub: `剩 ${a.recovering} 根 · 只执行原订单`, cls: "busy" });
     else if (a.busy) setAi({ main: "AI 思考中", sub: a.task, cls: "busy" });
     else {
@@ -808,25 +865,50 @@
   }
   const rr = st => (st.entry && st.sl && st.tp1) ? (Math.abs(st.tp1 - st.entry) / Math.abs(st.entry - st.sl)).toFixed(2) : "—";
 
+  // 按块更新：内容没变就不碰 DOM，长理由的滚动位置和选中的文字才不会每秒丢一次
+  function patchParts(box, parts) {
+    const keys = new Set(parts.map(([key]) => key)), old = new Map();
+    for (const el of [...box.children]) keys.has(el.dataset.part) ? old.set(el.dataset.part, el) : el.remove();
+    parts.forEach(([key, html], i) => {
+      let el = old.get(key);
+      if (!el) { el = document.createElement("div"); el.dataset.part = key; }
+      if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+      if (el.__h === html) return;
+      const was = el.querySelector(".reason"), text = was?.textContent, top = was?.scrollTop;
+      el.innerHTML = html; el.__h = html;
+      const now = el.querySelector(".reason");
+      if (top && now && now.textContent === text) now.scrollTop = top;
+    });
+  }
+
   function renderDecision(s) {
-    const ph = PHASE[s.ai.phase] || PHASE.planning;
+    const ph = PHASE[s.ai.phase] || PHASE.planning, p = s.plan, parts = [];
+    const skipping = s.ai.phase === "skipping";
     let h = `<div class="card"><div class="card-h"><span class="card-t">STAGE · 阶段</span>
       <span class="muted small mono">${s.episode.restored ? '已恢复 · ' : ''}${esc(s.episode.id || "")}</span></div>
       <div class="phase"><div class="phase-ico">${ph[0]}</div><div>
-      <div class="phase-main">${ph[1]}${s.ai.phase === "skipping" ? ` · 剩 ${s.ai.skip_left} 根` : ""}</div>
-      <div class="phase-sub">${ph[2]}</div></div></div></div>`;
-    const p = s.plan;
-    if (p && s.ai.phase !== "skipping") {
-      h += `<div class="card"><div class="card-h"><span class="card-t">ZONE · 区间</span>${cycleChip(p.cycle)}</div>
+      <div class="phase-main">${ph[1]}${skipping ? ` · 剩 ${s.ai.skip_left} 根` : ""}</div>
+      <div class="phase-sub">${ph[2]}</div></div></div>
+      ${skipping && p && p.reason ? `<div class="skip-why">${cycleChip(p.cycle)}<span class="muted small">跳过原因</span></div><div class="reason">${esc(p.reason)}</div>` : ""}</div>`;
+    parts.push(["stage", h]);
+    if (s.news_summary) {
+      h = `<div class="card news-card"><div class="card-h"><span class="card-t">NEWS · 新闻分析</span>
+        <span class="muted small">只作参考，不直接产生交易动作</span></div>
+        <div class="reason news-summary">${esc(s.news_summary)}</div></div>`;
+      parts.push(["news", h]);
+    }
+    if (p && !skipping) {
+      h = `<div class="card"><div class="card-h"><span class="card-t">ZONE · 区间</span>${cycleChip(p.cycle)}</div>
         <div class="kv"><div><span>阻力</span><b class="c-res">${fx(p.upper)}</b></div>
         <div><span>支撑</span><b class="c-sup">${fx(p.lower)}</b></div>
         <div><span>阻力带</span><b class="small">${p.upper_band ? fx(p.upper_band[0]) + " – " + fx(p.upper_band[1]) : "—"}</b></div>
         <div><span>支撑带</span><b class="small">${p.lower_band ? fx(p.lower_band[0]) + " – " + fx(p.lower_band[1]) : "—"}</b></div></div>
         ${p.reason ? `<div class="reason">${esc(p.reason)}</div>` : ""}</div>`;
+      parts.push(["zone", h]);
     }
     const d = s.last_decision;
     if (d) {
-      h += `<div class="card"><div class="card-h"><span class="card-t">DECISION · 最新决策</span>
+      h = `<div class="card"><div class="card-h"><span class="card-t">DECISION · 最新决策</span>
         <span class="muted small mono">${d.settled_at ? mdhm(d.settled_at) : (d.t ? mdhm(d.t + s.tf_sec) : "")}</span></div>
         <div>${actBadge(d)} ${cycleChip(d.cycle)}</div>`;
       if (d.action === "tp1_partial" && d.exit) h += `<div class="kv"><div><span>平半仓价</span><b class="c-tp">${fx(d.exit)}</b></div>
@@ -842,8 +924,9 @@
         <div><span>TP1 盈亏比</span><b>${rr(d)}</b></div></div>`;
       if (d.reason) h += `<div class="reason">${esc(d.reason)}</div>`;
       h += `</div>`;
+      parts.push(["decision", h]);
     }
-    $("decCards").innerHTML = h;
+    patchParts($("decCards"), parts);
   }
 
   /* ---------------- AI 实时分析（SSE 流式 + 打字机） ---------------- */
@@ -895,7 +978,7 @@
     for (const [k, label, cls] of nums) {
       const v = partialNum(raw, k);
       if (v === null || (v === 0 && k !== "skip") || (k === "skip" && !v)) continue;
-      out.push(`<span class="chip"><span>${label}</span><b class="${cls}">${k === "skip" ? v + " 根" : v.toFixed(2)}</b></span>`);
+      out.push(`<span class="chip"><span>${label}</span><b class="${cls}">${k === "skip" ? v + " 根" : fx(v)}</b></span>`);
     }
     return out.join("");
   }
@@ -990,7 +1073,7 @@
 
   function renderPosition(s) {
     const p = s.position, o = s.pending;
-    $("posDot").classList.toggle("on", !!(p || o));
+    $("posDot").classList.toggle("on", !!(p || o)); $("posDotM").classList.toggle("on", !!(p || o));
     let h;
     if (p) {
       const R = p.float_R ?? 0;
@@ -1020,17 +1103,17 @@
       h = `<div class="card"><div class="card-h"><span class="card-t">ORDER · 挂单中</span>
         <span class="badge ${o.side === "buy" ? "b-buy" : "b-sell"}">${o.kind === "stop" ? "突破单" : "限价单"} · ${o.side === "buy" ? "多" : "空"}</span></div>
         <div class="kv"><div><span>挂单价</span><b class="c-entry">${fx(o.entry)}</b></div>
-        <div><span>距现价</span><b>${dist == null ? "—" : (dist >= 0 ? "+" : "") + dist.toFixed(2)}</b></div>
+        <div><span>距现价</span><b>${dist == null ? "—" : (dist >= 0 ? "+" : "") + dist.toFixed(digits)}</b></div>
         <div><span>止损</span><b class="c-sl">${fx(o.sl)}</b></div>
         <div><span>TP1 / TP2</span><b class="c-tp small">${fx(o.tp1)} / ${fx(o.tp2)}</b></div></div>
         <div class="muted small">每根收盘 AI 可以撤单或改价。</div></div>`;
     } else {
       h = `<div class="card"><div class="empty">空仓 · 没有挂单</div></div>`;
     }
-    $("tab-position").innerHTML = h;
+    patchParts($("tab-position"), [["position", h]]);
   }
 
-  function tlItem(st) {
+  function tlItem(st, ep, opened) {
     let time = st.settled_at ? hm(st.settled_at) : (st.t ? hm(st.kind === "decision" ? st.t + S.tf_sec : st.t) : "--:--");
     let line, detail = "";
     if (st.kind === "event") {
@@ -1047,8 +1130,11 @@
       else line += `<span class="muted small">${esc((st.reason || "").slice(0, 26))}</span>`;
       if (st.reason) detail = `<div class="reason">${esc(st.reason)}</div>`;
     }
-    return `<div class="tl-item"><div class="tl-time">${time}</div><div><div class="tl-line">${line}</div>
-      <div class="tl-detail">${detail}</div></div></div>`;
+    const head = `<span class="tl-time">${time}</span><span class="tl-line">${line}</span>`;
+    if (!detail) return `<div class="tl-item"><div class="tl-head">${head}</div></div>`;
+    const key = esc([ep, st.kind, st.t, st.action || st.event].join("|")), open = opened.has(key);
+    return `<div class="tl-item"><button type="button" class="tl-head" data-key="${key}" aria-expanded="${open}">${head}</button>
+      <div class="tl-detail"${open ? "" : " hidden"}>${detail}</div></div>`;
   }
 
   let tlSig = "";
@@ -1056,22 +1142,34 @@
     const sig = JSON.stringify([s.timeline.length, s.history.length, s.episode.id]);
     if (sig === tlSig) return;
     tlSig = sig;
+    const box = $("tab-timeline");
+    const opened = new Set([...box.querySelectorAll('.tl-head[aria-expanded="true"]')].map(el => esc(el.dataset.key)));
     let h = `<div class="tl-ep"><span>当前 · ${esc(s.episode.id || "—")}</span></div>`;
-    h += s.timeline.length ? [...s.timeline].reverse().map(tlItem).join("") : `<div class="empty">还没有动作</div>`;
+    h += s.timeline.length ? [...s.timeline].reverse().map(x => tlItem(x, s.episode.id, opened)).join("") : `<div class="empty">还没有动作</div>`;
     for (const ep of [...s.history].reverse()) {
       const R = ep.R == null ? "—" : (ep.R >= 0 ? "+" : "") + ep.R.toFixed(2) + "R";
       h += `<div class="tl-ep"><span>${esc(ep.episode_id)} · ${esc(ep.outcome || "")}</span>
         <span style="color:${ep.R > 0 ? C.up : ep.R < 0 ? C.down : "inherit"}">${R}</span></div>`;
-      h += [...ep.steps].reverse().filter(x => !(x.kind === "decision" && x.action === "hold")).map(tlItem).join("");
+      h += [...ep.steps].reverse().filter(x => !(x.kind === "decision" && x.action === "hold")).map(x => tlItem(x, ep.episode_id, opened)).join("");
     }
-    const box = $("tab-timeline");
+    const focused = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     box.innerHTML = h;
-    box.querySelectorAll(".tl-item").forEach(el => el.addEventListener("click", () => el.classList.toggle("open")));
+    if (focused) [...box.querySelectorAll("button.tl-head")].find(el => el.dataset.key === focused)?.focus();
   }
+  $("tab-timeline").addEventListener("click", e => {
+    const head = e.target.closest("button.tl-head"); if (!head) return;
+    const open = head.getAttribute("aria-expanded") !== "true";
+    head.setAttribute("aria-expanded", String(open));
+    head.nextElementSibling.hidden = !open;
+  });
 
   function renderSummary(s) {
     const d = s.last_decision;
-    if (!d) return;
+    if (!d) {
+      const p = s.plan;
+      if (p && p.reason) $("summaryText").textContent = `${p.skip ? `跳过 ${p.skip} 根` : "给出区间"} · ${p.reason}`;
+      return;
+    }
     let t = `${d.settled_at ? hm(d.settled_at) : (d.t ? hm(d.t + s.tf_sec) : "")} · ${ACT[d.action] || d.action}`;
     if (d.side) t += d.side === "buy" ? " 多" : " 空";
     if (d.entry) t += ` @${fx(d.entry)}`;
@@ -1082,6 +1180,24 @@
 
   /* ---------------- 设置页 ---------------- */
   let cfgLoaded = false, CFG = {};
+  const unsaved = new Set();         // 填了但还没保存的输入框 id
+  const SET_GROUPS = [["market", "行情"], ["model", "AI 模型"], ["rules", "规则"], ["chart", "显示"], ["notify", "通知"]];
+  const MODEL_FIELDS = ["setBackend", "setReasoning", "setBase", "setModel", "setNewsModel", "setNewsReasoning", "setKey"];
+  let setGroup = localStorage.getItem("settingsGroup");
+  if (!SET_GROUPS.some(([key]) => key === setGroup)) setGroup = "market";
+  $("tab-settings").addEventListener("input", e => {
+    if (MODEL_FIELDS.includes(e.target.id) || e.target.id === "setFeishu") unsaved.add(e.target.id);
+  });
+  function showSettingsGroup(key) {
+    const changed = key !== setGroup;
+    setGroup = key; localStorage.setItem("settingsGroup", key);
+    $("setNav").querySelectorAll("button").forEach(b => {
+      const on = b.dataset.group === key;
+      b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1;
+    });
+    $("tab-settings").querySelectorAll(".set-group").forEach(el => { el.hidden = el.id !== "set-" + key; });
+    if (changed) $("tabBody").scrollTop = 0;
+  }
   function bindCardSummary() {
     const summary = $("cardsSummary");
     let requestId = 0;
@@ -1113,9 +1229,9 @@
     mask.id = "supportMask";
     mask.className = "support-mask";
     mask.innerHTML = `
-      <div class="support-dialog">
+      <div class="support-dialog" role="dialog" aria-modal="true" aria-labelledby="supportTitle">
         <button type="button" class="support-close" aria-label="关闭">×</button>
-        <div class="support-title">支持作者 · 获取完整经验库</div>
+        <div class="support-title" id="supportTitle">支持作者 · 获取完整经验库</div>
         <div class="support-body">
           <p>可以联系作者本人 QQ：<b>564020069</b>，也就是群管理员<b>"远程部署-咨询请付费"</b>。</p>
           <p>赞助 <b class="support-price">66 元</b> 后即可获得作者本人完整经验库：里面有作者从 2000 条经验卡中严选出来的 <b>300 张经验卡</b>（每个市场周期盈利和亏损各 30 张，覆盖了行情的各种情况）。</p>
@@ -1124,9 +1240,15 @@
         </div>
       </div>`;
     document.body.appendChild(mask);
-    const close = () => mask.remove();
+    const opener = document.activeElement;
+    const close = () => { mask.remove(); opener?.focus?.(); };
+    mask.addEventListener("keydown", e => {
+      if (e.key === "Escape") close();
+      if (e.key === "Tab") e.preventDefault();      // 弹窗里只有关闭按钮一个焦点
+    });
     mask.addEventListener("click", e => { if (e.target === mask) close(); });
     mask.querySelector(".support-close").onclick = close;
+    mask.querySelector(".support-close").focus();
   }
 
   async function loadSettings(config) {
@@ -1151,20 +1273,32 @@
     const sa = CFG.sources.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
     const iv = CFG.intervals.map(x => `<option value="${x}">${x}</option>`).join("");
     const symbolOptions = CFG.presets.map(x => `<option value="${esc(x)}"></option>`).join("");
+    // 会带来后果的话直接写出来，解释性的长文字收进「说明」
+    const hint = (text, id = "") => `<details class="hint"><summary>说明</summary><div class="set-hint"${id ? ` id="${id}"` : ""}>${text}</div></details>`;
+    const group = (key, html) => `<section class="set-group" id="set-${key}" role="tabpanel" aria-labelledby="setnav-${key}" hidden>${html}</section>`;
+    const efforts = value => ["low", "medium", "high"].map(x => `<option value="${x}" ${value === x ? "selected" : ""}>${x}</option>`).join("");
+    const stepper = (name, field, step, id, value, unit) => `<div class="stepper" role="group" aria-label="${name}">
+            <button type="button" data-f="${field}" data-d="-${step}" aria-label="减少${name}">−</button>
+            <b id="${id}" aria-live="polite">${value}</b><span>${unit}</span>
+            <button type="button" data-f="${field}" data-d="${step}" aria-label="增加${name}">+</button></div>`;
+    const M = CFG.model || {};
     $("tab-settings").innerHTML = `
-      ${activeId ? `<div class="set-hint">当前市场：${esc(sourceNames[CFG.source] || CFG.source)} · ${esc(CFG.symbol)} · ${esc(CFG.interval)}。品种和周期设置只修改此市场。</div>` : ''}
-      <div class="card"><div class="card-h"><span class="card-t">ASSIST · AI 辅助数据</span>
-        <span class="muted small">仅币安可用</span></div>
-        <div class="settings-item">
-          <div class="set-row"><label>用订单流/期权数据辅助Ai判断</label>
-            ${assistSwitch("setOF", "用订单流和期权数据辅助 AI 判断", CFG.orderflow, isBinance, "仅币安可用")}</div>
-          <div class="set-hint">现货和合约模式都可开启。数据来自同品种的币安合约及期权接口，包括持仓量、主动买卖比、多空比和期权墙/IV。现货模式下仅作辅助参考，不改变主图行情；取不到的部分自动跳过。</div>
-        </div>
-        <div class="settings-item">
-          <div class="set-row"><label>用挂单热力图/成交量分布图辅助Ai判断</label>
-            ${assistSwitch("setHeatAI", "用挂单热力图和成交量分布辅助 AI 判断", CFG.heat_ai, isBinance, "仅币安可用")}</div>
-          <div class="set-hint">勾选后，把挂单热力图和成交量分布变成数字发给 AI：挂单墙（含已持续多久、较前 5 分钟的变化）、现价上下 1 个 ATR 内的买卖挂单量比，以及成交量分布（POC、价值区、现价位置、高/低成交量价位）。和上面的开关各管各的；图上显不显示由下面"图上显示"管。</div>
-        </div>
+      <div class="set-nav" id="setNav" role="tablist" aria-label="设置分组">${SET_GROUPS.map(([key, name]) =>
+        `<button type="button" role="tab" id="setnav-${key}" data-group="${key}" aria-controls="set-${key}">${name}</button>`).join("")}</div>
+
+      ${group("market", `
+      ${activeId ? `<div class="set-hint" style="margin-bottom:10px">当前市场：${esc(sourceNames[CFG.source] || CFG.source)} · ${esc(CFG.symbol)} · ${esc(CFG.interval)}。品种和周期设置只修改此市场。</div>` : ''}
+      <div class="card"><div class="card-h"><span class="card-t">MARKET · 品种与周期</span></div>
+        <div class="set-warn">切换数据源、品种或周期会结束当前模拟局。</div>
+        <form class="set-row" id="symbolForm">
+          <label for="setSym">品种</label>
+          <input class="txt" id="setSym" list="symbolOptions" maxlength="${isBinance ? 20 : 64}" autocomplete="off" spellcheck="false" required style="flex:1;min-width:0">
+          <datalist id="symbolOptions">${symbolOptions}</datalist>
+          <button type="submit" class="icon-btn" id="applySymbol">应用并决策</button>
+        </form>
+        <div class="set-row"><label for="setTf">当前周期</label><select class="sel w" id="setTf">${iv}</select></div>
+        <div class="set-row"><span class="set-label">大周期</span><span class="set-val" id="setHigh">${CFG.high_interval}（自动）</span></div>
+        ${hint(`可选常用品种，也可手动${symbolHint}「应用并决策」可在等待区间时提前决策，通过校验后创建模拟挂单，后续触价才成交。暂停、跳过或本根已处理时不重复执行。`)}
       </div>
 
       <div class="card"><div class="card-h"><span class="card-t">SOURCE · 数据源</span></div>
@@ -1173,110 +1307,123 @@
         ${isBinance ? `<div class="set-row settings-actions">
           <span class="set-label">还没有注册币安账号？</span>
           <a class="icon-btn source-control source-register" href="/static/binance-guide/index.html" target="_blank" rel="noopener noreferrer">注册币安账户</a>
-        </div>` : ""}</div>
+        </div>` : ""}</div>`)}
 
-      <div class="card"><div class="card-h"><span class="card-t">MARKET · 品种与周期</span></div>
-        <form class="set-row" id="symbolForm">
-          <label for="setSym">品种</label>
-          <input class="txt" id="setSym" list="symbolOptions" maxlength="${isBinance ? 20 : 64}" autocomplete="off" spellcheck="false" required style="flex:1;min-width:0">
-          <datalist id="symbolOptions">${symbolOptions}</datalist>
-          <button type="submit" class="icon-btn" id="applySymbol">应用并决策</button>
-        </form>
-        <div class="set-row"><label>当前周期</label><select class="sel w" id="setTf">${iv}</select></div>
-        <div class="set-row"><label>大周期</label><span class="set-val" id="setHigh">${CFG.high_interval}（自动）</span></div>
-        <div class="set-hint settings-footer">可选常用品种，也可手动${symbolHint}切换市场会结束当前模拟局。「应用并决策」可在等待区间时提前决策，通过校验后创建模拟挂单，后续触价才成交。暂停、跳过或本根已处理时不重复执行。</div></div>
+      ${group("model", `
+      <div class="card"><div class="card-h"><span class="card-t">MODEL · 模型</span>
+        <span class="muted small">${M.backend === "codex-cli" ? "Codex CLI" : (M.is_custom ? "自定义" : "默认网关")}</span></div>
+        <div class="set-row"><label for="setBackend">模型来源</label>
+          <select class="sel w" id="setBackend">
+            <option value="http" ${(CFG.model && M.backend !== "codex-cli") ? "selected" : ""}>OpenAI 兼容 API</option>
+            <option value="codex-cli" ${M.backend === "codex-cli" ? "selected" : ""}>本机 Codex CLI</option>
+          </select></div>
+        <div class="set-row"><label for="setBase">API URL</label>
+          <input class="txt w" id="setBase" placeholder="https://.../v1" autocapitalize="off" spellcheck="false" value="${esc(M.base || "")}"></div>
+        <div class="set-row"><label for="setKey">API Key</label>
+          <input class="txt w" id="setKey" type="password" autocomplete="off"
+                 placeholder="${M.has_key ? esc(M.key_mask) + "（留空=不改）" : "填入你的 Key"}"></div>
+        <div class="set-sub">交易决策</div>
+        <div class="set-row"><label for="setModel">决策模型</label>
+          <input class="txt w" id="setModel" placeholder="填写接口支持的型号" autocapitalize="off" spellcheck="false" value="${esc(M.model || "")}"></div>
+        <div class="set-row"><label for="setReasoning">决策推理强度</label>
+          <select class="sel w" id="setReasoning">${efforts(M.reasoning_effort)}</select></div>
+        <div class="set-sub">新闻摘要</div>
+        <div class="set-row"><label for="setNewsModel">新闻摘要模型</label>
+          <input class="txt w" id="setNewsModel" placeholder="较快的模型，例如 gpt-6.2-sol" autocapitalize="off" spellcheck="false" value="${esc(M.news_model || "gpt-6.2-sol")}"></div>
+        <div class="set-row"><label for="setNewsReasoning">新闻推理强度</label>
+          <select class="sel w" id="setNewsReasoning">${efforts(M.news_reasoning_effort)}</select></div>
+        <div class="set-row settings-actions" style="flex-wrap:wrap;gap:8px">
+          <button type="button" class="icon-btn" id="openTokenGuide" aria-haspopup="dialog">获取无限分析白嫖Token功能</button>
+          <span class="muted small" id="modelMsg" role="status" style="margin-left:auto"></span>
+          <button type="button" class="icon-btn" id="saveModel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>保存模型</button></div>
+        ${hint(`填写 API 基础地址，不带 /chat/completions；留空使用默认接口。切换地址时请填写对应的 Key。Key 仅保存在本地，保存后下次调用生效。`)}
+      </div>
+
+      <div class="card"><div class="card-h"><span class="card-t">ASSIST · AI 辅助数据</span>
+        <span class="muted small">仅币安可用</span></div>
+        <div class="settings-item">
+          <div class="set-row"><span class="set-label">用订单流/期权数据辅助 AI 判断</span>
+            ${assistSwitch("setOF", "用订单流和期权数据辅助 AI 判断", CFG.orderflow, isBinance, "仅币安可用")}</div>
+          ${hint(`现货和合约模式都可开启。数据来自同品种的币安合约及期权接口，包括持仓量、主动买卖比、多空比和期权墙/IV。现货模式下仅作辅助参考，不改变主图行情；取不到的部分自动跳过。`)}
+        </div>
+        <div class="settings-item">
+          <div class="set-row"><span class="set-label">用挂单热力图/成交量分布图辅助 AI 判断</span>
+            ${assistSwitch("setHeatAI", "用挂单热力图和成交量分布辅助 AI 判断", CFG.heat_ai, isBinance, "仅币安可用")}</div>
+          ${hint(`勾选后，把挂单热力图和成交量分布变成数字发给 AI：挂单墙（含已持续多久、较前 5 分钟的变化）、现价上下 1 个 ATR 内的买卖挂单量比，以及成交量分布（POC、价值区、现价位置、高/低成交量价位）。和上面的开关各管各的；图上显不显示由「显示」分组里的「图上叠加」管。`)}
+        </div>
+      </div>
+
+      <details class="blk"><summary>查看最近一次发给 AI 的内容</summary>
+        <div style="padding:8px"><button type="button" class="icon-btn" id="traceBtn2">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg>加载</button>
+          <div id="traceBody" class="muted small" style="margin-top:8px">点"加载"查看</div></div>
+      </details>`)}
+
+      ${group("rules", `
+      <div class="card"><div class="card-h"><span class="card-t">RULES · 规则参数</span></div>
+        <div class="settings-item">
+          <div class="set-row"><span class="set-label">TP1 最小盈利</span>
+            ${stepper("TP1 最小盈利", "min_tp1_atr", "0.5", "vMinTp1", CFG.min_tp1_atr, "ATR")}</div>
+          <div class="set-hint"><span id="hintTp1Pts" class="pts"></span></div>
+          ${hint(`AI 给的 TP1 不到这么多 ATR，程序打回让它重挑，最多 ${CFG.min_tp1_retry} 次。`)}
+        </div>
+        <div class="settings-item">
+          <div class="set-row"><span class="set-label">区间宽度</span>
+            ${stepper("区间宽度", "atr_mult", "0.25", "vAtr", CFG.atr_mult, "ATR")}</div>
+          <div class="set-hint"><span id="hintZonePts" class="pts"></span></div>
+          ${hint(`支撑/阻力各上下加减这么多 ATR 形成区间带。`)}
+        </div>
+        <div class="settings-item">
+          <div class="set-row"><span class="set-label">每侧发经验卡</span>
+            ${stepper("每侧发经验卡", "cards_per_side", "5", "vCards", CFG.cards_per_side, "张")}</div>
+          ${hint(`每次决策的正向、负向案例各自上限。新卡按动作相对不动的模拟净差分类，旧版 V2 仅按整局盈亏补充。`)}
+        </div>
+      </div>
 
       <div class="card experience-cards"><div class="card-h"><span class="card-t">CARDS · 经验卡库</span>
         <button type="button" class="icon-btn" id="refreshCards">刷新</button></div>
         <div id="cardsSummary" class="cards-summary" role="status">正在读取经验卡…</div>
-        <button type="button" class="support-btn" id="supportAuthor">支持作者 · 获取完整经验库</button>
-      </div>
+        <button type="button" class="support-btn" id="supportAuthor" aria-haspopup="dialog">支持作者 · 获取完整经验库</button>
+      </div>`)}
 
-      <div class="card"><div class="card-h"><span class="card-t">MODEL · 模型</span>
-        <span class="muted small">${CFG.model && CFG.model.backend === "codex-cli" ? "Codex CLI" : (CFG.model && CFG.model.is_custom ? "自定义" : "默认网关")}</span></div>
-        <div class="set-row"><label for="setBackend">模型来源</label>
-          <select class="sel w" id="setBackend">
-            <option value="http" ${(CFG.model && CFG.model.backend !== "codex-cli") ? "selected" : ""}>OpenAI 兼容 API</option>
-            <option value="codex-cli" ${(CFG.model && CFG.model.backend === "codex-cli") ? "selected" : ""}>本机 Codex CLI</option>
-          </select></div>
-        <div class="set-row"><label for="setReasoning">推理强度</label>
-          <select class="sel w" id="setReasoning">
-            ${["low", "medium", "high"].map(x => `<option value="${x}" ${(CFG.model && CFG.model.reasoning_effort === x) ? "selected" : ""}>${x}</option>`).join("")}
-          </select></div>
-        <div class="set-row"><label>API URL</label>
-          <input class="txt w" id="setBase" placeholder="https://.../v1" value="${esc(CFG.model ? CFG.model.base : "")}"></div>
-        <div class="set-row"><label>模型名</label>
-          <input class="txt w" id="setModel" placeholder="填写接口支持的型号" value="${esc(CFG.model ? CFG.model.model : "")}"></div>
-        <div class="set-row"><label>API Key</label>
-          <input class="txt w" id="setKey" type="password" autocomplete="off"
-                 placeholder="${CFG.model && CFG.model.has_key ? esc(CFG.model.key_mask) + "（留空=不改）" : "填入你的 Key"}"></div>
-        <div class="set-row settings-actions" style="flex-wrap:wrap;gap:8px">
-          <button type="button" class="icon-btn" id="openTokenGuide" aria-haspopup="dialog">获取无限分析白嫖Token功能</button>
-          <span class="muted small" id="modelMsg" role="status" style="margin-left:auto"></span>
-          <button class="icon-btn" id="saveModel">
-            <svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>保存模型</button></div>
-        <div class="set-hint settings-footer">填写 API 基础地址，不带 /chat/completions；留空使用默认接口。切换地址时请填写对应的 Key。Key 仅保存在本地，保存后下次调用生效。</div></div>
-
-      <div class="card"><div class="card-h"><span class="card-t">RULES · 规则参数</span></div>
-        <div class="settings-item">
-          <div class="set-row"><label>TP1 最小盈利</label>
-            <div class="stepper"><button data-f="min_tp1_atr" data-d="-0.5">−</button>
-            <b id="vMinTp1">${CFG.min_tp1_atr}</b><span>ATR</span>
-            <button data-f="min_tp1_atr" data-d="0.5">+</button></div></div>
-          <div class="set-hint">AI 给的 TP1 不到这么多 ATR，程序打回让它重挑，最多 ${CFG.min_tp1_retry} 次。<span id="hintTp1Pts" class="pts"></span></div>
-        </div>
-        <div class="settings-item">
-          <div class="set-row"><label>区间宽度</label>
-            <div class="stepper"><button data-f="atr_mult" data-d="-0.25">−</button>
-            <b id="vAtr">${CFG.atr_mult}</b><span>ATR</span>
-            <button data-f="atr_mult" data-d="0.25">+</button></div></div>
-          <div class="set-hint">支撑/阻力各上下加减这么多 ATR 形成区间带。<span id="hintZonePts" class="pts"></span></div>
-        </div>
-        <div class="settings-item">
-          <div class="set-row"><label>每侧发经验卡</label>
-            <div class="stepper"><button data-f="cards_per_side" data-d="-5">−</button>
-            <b id="vCards">${CFG.cards_per_side}</b><span>张</span>
-            <button data-f="cards_per_side" data-d="5">+</button></div></div>
-          <div class="set-hint">每次决策的正向、负向案例各自上限。新卡按动作相对不动的模拟净差分类，旧版 V2 仅按整局盈亏补充。</div>
-        </div>
-      </div>
-
+      ${group("chart", `
       <div class="card"><div class="card-h"><span class="card-t">CHART · 图上显示</span></div>
-        <div class="set-row"><label>副图显示</label>
+        <div class="set-row"><label for="setSub">副图显示</label>
           <select class="sel w" id="setSub">
             <option value="vol">成交量</option><option value="htf">大周期 K 线</option></select></div>
-        <div class="set-hint">主图下面那一格。默认成交量；也可以换成大周期（${CFG.high_interval}）K 线看大方向。只改显示，不影响 AI。</div></div>
+        <div class="set-hint">主图下面那一格。也可以换成大周期（${CFG.high_interval}）K 线看大方向。只改显示，不影响 AI。</div></div>
 
       <div class="card"><div class="card-h"><span class="card-t">CHART · 图上叠加</span><span class="muted small">仅币安可用</span></div>
         <div class="settings-item">
           <div class="set-row"><label for="setHeat">挂单热力图</label>
             <label class="switch"><input type="checkbox" id="setHeat" aria-describedby="setHeatHint" ${isBinance && showHeat ? "checked" : ""} ${auxDisabled}><span class="slider"></span></label></div>
-          <div class="set-hint" id="setHeatHint">画在 K 线下面。青色是买单，红色是卖单，越亮挂单越多。币安不给历史挂单，从服务启动那刻起攒；只覆盖现价附近。</div>
+          ${hint(`画在 K 线下面。青色是买单，红色是卖单，越亮挂单越多。币安不给历史挂单，从服务启动那刻起攒；只覆盖现价附近。`, "setHeatHint")}
         </div>
         <div class="settings-item">
           <div class="set-row"><label for="setVP">成交量分布</label>
             <label class="switch"><input type="checkbox" id="setVP" aria-describedby="setVPHint" ${isBinance && showVP ? "checked" : ""} ${auxDisabled}><span class="slider"></span></label></div>
-          <div class="set-hint" id="setVPHint">靠右的紫色横条，近 72 小时，按 1 分钟 K 线估算。金色虚线是 POC（成交最多的价位），亮条是 70% 价值区。</div>
+          ${hint(`靠右的紫色横条，近 72 小时，按 1 分钟 K 线估算。金色虚线是 POC（成交最多的价位），亮条是 70% 价值区。`, "setVPHint")}
         </div>
-      </div>
+      </div>`)}
 
-      <details class="blk"><summary>查看最近一次发给 AI 的内容</summary>
-        <div style="padding:8px"><button class="icon-btn" id="traceBtn2">
-          <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg>加载</button>
-          <div id="traceBody" class="muted small" style="margin-top:8px">点"加载"查看</div></div>
-      </details>
-
+      ${group("notify", `
       <div class="card"><div class="card-h"><span class="card-t">飞书通知</span>
         <span class="muted small" id="feishuStatus">${CFG.feishu_configured ? "已配置" : "未配置"}</span></div>
         <div class="set-row"><label for="setFeishu">Webhook URL</label>
           <input class="txt w" id="setFeishu" type="password" autocomplete="off" spellcheck="false"
                  placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…"></div>
         <div class="set-row settings-actions" style="justify-content:flex-end;flex-wrap:wrap;gap:8px">
-          <button class="icon-btn" id="clearFeishu" ${CFG.feishu_configured ? "" : "disabled"}>关闭通知</button>
-          <button class="icon-btn" id="saveFeishu">保存</button>
+          <button type="button" class="icon-btn" id="clearFeishu" ${CFG.feishu_configured ? "" : "disabled"}>关闭通知</button>
+          <button type="button" class="icon-btn" id="saveFeishu">保存</button>
           <button type="button" class="icon-btn" id="testFeishu" ${CFG.feishu_configured ? "" : "disabled"}>发送测试</button></div>
         <div class="set-hint" id="feishuTestResult" role="status" hidden></div>
-        <div class="set-hint settings-footer">测试使用已保存的 Webhook URL。实时模拟挂单/更新、挂单成交、修改止盈止损、半仓止盈及平仓时发送纯文本通知，不发图片。只需要飞书自定义机器人的 Webhook URL；不支持签名校验。</div></div>`;
+        ${hint(`测试使用已保存的 Webhook URL。实时模拟挂单/更新、挂单成交、修改止盈止损、半仓止盈及平仓时发送纯文本通知，不发图片。只需要飞书自定义机器人的 Webhook URL；不支持签名校验。`)}
+      </div>`)}`;
+    unsaved.clear();
+    bindTablist($("setNav"), b => showSettingsGroup(b.dataset.group));
+    showSettingsGroup(setGroup);
+    if (S && !S.booting) updateAtrPts(S);
 
     $("setSource").value = CFG.source; $("setSym").value = CFG.symbol; $("setTf").value = CFG.interval;
     const applyMarket = async (body) => {
@@ -1380,11 +1527,13 @@
         model: $("setModel").value.trim(),
         key: $("setKey").value,          // 留空=后端不改
         reasoning_effort: $("setReasoning").value,
+        news_model: $("setNewsModel").value.trim(),
+        news_reasoning_effort: $("setNewsReasoning").value,
       }});
       if (r) {
+        MODEL_FIELDS.forEach(id => unsaved.delete(id));
         CFG = r.config; $("setKey").value = "";
-        const m = CFG.model || {};
-        $("setKey").placeholder = m.has_key ? (m.key_mask + "（留空=不改）") : "填入你的 Key";
+        syncModelBackend();
         msg.textContent = "已保存";
         setTimeout(() => { msg.textContent = ""; }, 2500);
       } else { msg.textContent = ""; }
@@ -1396,7 +1545,7 @@
       const r = await postCfg({ feishu_webhook_url: url });
       if (r) {
         CFG = r.config;
-        $("setFeishu").value = "";
+        $("setFeishu").value = ""; unsaved.delete("setFeishu");
         $("feishuStatus").textContent = CFG.feishu_configured ? "已配置" : "未配置";
       }
       save.disabled = false;
@@ -1442,7 +1591,7 @@
       const r = await (await fetch("/api/config", { method: "POST", headers: { "content-type": "application/json", ...marketHeaders() }, body: JSON.stringify(body) })).json();
       if (current !== view || !matchesView(r.config || {})) return null;
       if (!r.ok) { toast(r.error || "设置失败"); return null; }
-      toast("已更新：" + (r.changed || []).join("、"));
+      toast("已更新：" + (r.changed || []).join("、"), "ok");
       if (activeId) { loadState(); loadMarkets(); }
       return r;
     } catch { if (view === current) toast("设置失败"); return null; }
@@ -1474,34 +1623,75 @@
   }
 
   let toastTimer;
-  function toast(msg) {
+  function toast(msg, type = "err") {
     const el = $("toast");
-    el.textContent = msg; el.classList.add("show");
+    el.classList.toggle("ok", type === "ok");
+    if (el.textContent !== msg || !el.classList.contains("show")) el.textContent = msg;
+    el.classList.add("show");
     clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 4000);
   }
 
   /* ---------------- 交互 ---------------- */
-  $("tabs").addEventListener("click", e => {
-    const b = e.target.closest(".tab"); if (!b) return;
-    const tabs = [...document.querySelectorAll(".tab")];
-    tabs.forEach(x => x.classList.toggle("active", x === b));
-    $("tabThumb").style.transform = `translateX(${tabs.indexOf(b) * 100}%)`;
-    document.querySelectorAll(".tab-page").forEach(x => x.classList.toggle("active", x.id === "tab-" + b.dataset.tab));
-    if (b.dataset.tab === "settings") loadSettings();
+  const tabScroll = {};
+  function selectTab(name) {
+    const tabs = [...document.querySelectorAll(".tab")], body = $("tabBody");
+    const from = tabs.find(x => x.classList.contains("active"))?.dataset.tab;
+    if (from !== name) tabScroll[from] = body.scrollTop;
+    tabs.forEach((x, i) => {
+      const on = x.dataset.tab === name;
+      x.classList.toggle("active", on); x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1;
+      if (on) $("tabThumb").style.transform = `translateX(${i * 100}%)`;
+    });
+    document.querySelectorAll(".tab-page").forEach(x => x.classList.toggle("active", x.id === "tab-" + name));
+    if (from !== name) body.scrollTop = tabScroll[name] || 0;
+    // 有没保存的输入时不重新拉取，免得切走再回来把填了一半的内容冲掉
+    if (name === "settings" && !(cfgLoaded && unsaved.size)) loadSettings();
+  }
+  // 标签列表的方向键切换（右栏标签和设置分组共用）
+  function bindTablist(list, select) {
+    list.addEventListener("click", e => { const b = e.target.closest('[role="tab"]'); if (b) select(b); });
+    list.addEventListener("keydown", e => {
+      const tabs = [...list.querySelectorAll('[role="tab"]')], i = tabs.indexOf(e.target);
+      const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (i < 0 || to === undefined) return;
+      e.preventDefault();
+      const b = tabs[(to + tabs.length) % tabs.length];
+      select(b); b.focus();
+    });
+  }
+  bindTablist($("tabs"), b => selectTab(b.dataset.tab));
+  $("mobileNav").addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    $("main").dataset.view = b.dataset.view;
+    [...$("mobileNav").children].forEach(x => x === b ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"));
+    if (b.dataset.view !== "chart") selectTab(b.dataset.view);
   });
   // 顶栏下拉与设置页同步
   async function reloadIfSettings() { if ($("tab-settings").classList.contains("active")) loadSettings(); }
-  $("sideBtn").onclick = () => $("main").classList.toggle("no-side");
-  $("h1Btn").onclick = () => $("h1Panel").classList.toggle("folded");
+  $("sideBtn").onclick = () => $("sideBtn").setAttribute("aria-expanded", String(!$("main").classList.toggle("no-side")));
+  $("h1Btn").onclick = () => $("h1Btn").setAttribute("aria-expanded", String(!$("h1Panel").classList.toggle("folded")));
+  const toggleLegend = open => {
+    $("legend").classList.toggle("open", open); $("legendBtn").setAttribute("aria-expanded", String(open));
+  };
+  $("legendBtn").onclick = () => toggleLegend(!$("legend").classList.contains("open"));
+  document.addEventListener("keydown", e => { if (e.key === "Escape") toggleLegend(false); });
+  document.addEventListener("pointerdown", e => {
+    if ($("legend").classList.contains("open") && !e.target.closest("#legend, #legendBtn")) toggleLegend(false);
+  });
   $("fitBtn").onclick = () => m15.timeScale().scrollToRealTime();
-  $("aiPill").onclick = async () => {
+  $("aiToggle").onclick = async () => {
     if (!S || mutating) return;
-    const current = view;
+    const current = view, btn = $("aiToggle");
+    btn.disabled = true;
     try {
       const res = await fetch('/api/toggle', { method: 'POST', headers: marketHeaders() });
-      if (!res.ok && view === current) toast('暂停或继续失败，请确认当前市场');
-      if (view === current) { loadState(); if (activeId) loadMarkets(); }
+      const r = await res.json();
+      if (view !== current) return;
+      if (!res.ok || r.ok === false) toast(r.error || '暂停或继续失败，请确认当前市场');
+      else { renderToggle(r.paused); toast(r.paused ? 'AI 已暂停' : 'AI 已继续', 'ok'); }
+      loadState(); if (activeId) loadMarkets();
     } catch { if (view === current) toast('服务未连接'); }
+    finally { if (view === current) btn.disabled = false; }
   };
 
   loadState();

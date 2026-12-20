@@ -27,6 +27,8 @@ class AIDecider:
         self.last_cycle = "震荡区间"   # 上一根模型报告的周期，用于选 seed/卡
         self.last_trace = None          # 最近一次调用的回放数据(prompt/卡/原始输出)
         self.extra_context = None       # 兼容原有文字回调
+        self.news_provider = None       # 可选的只读官方新闻摘要提供器
+        self.news_summary = ""
         self.market_provider = None
         self.market_context = {}
         self.flow_enabled = None        # 可选 callable()->bool，控制 K 线表是否附带 净量/cvd
@@ -84,15 +86,23 @@ class AIDecider:
             _LOG.exception('市场快照不可用，本次仅使用价格行为')
 
     def _extra(self, phase: str) -> str:
+        news = ""
+        if self.news_provider is not None:
+            try:
+                news = self.news_provider(phase) or ""
+                self.news_summary = news
+            except Exception:
+                _LOG.exception("官方新闻上下文不可用")
+        market = ""
         if self.market_context:
             from microstructure.context import describe
-            return describe(self.market_context, phase)
-        if self.extra_context is None:
-            return ""
-        try:
-            return self.extra_context(phase) or ""
-        except Exception:
-            return ""
+            market = describe(self.market_context, phase)
+        elif self.extra_context is not None:
+            try:
+                market = self.extra_context(phase) or ""
+            except Exception:
+                market = ""
+        return "\n\n".join(x for x in (market, news) if x)
 
     def _include_flow(self) -> bool:
         fn = getattr(self, "flow_enabled", None)
