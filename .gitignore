@@ -25,6 +25,9 @@ viz/ep_*.json
 # ʵ�����в���
 episodes_live/
 knowledge/cards_live/
+knowledge/cards_external/*.jsonl
+knowledge/cards_external/validation_report.json
+knowledge/cards_external/validated_external_signals.jsonl
 knowledge/cards/compressed_out/
 viz/index.json
 

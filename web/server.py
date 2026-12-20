@@ -21,6 +21,8 @@ from sim.config import CYCLES
 from web.card_browser import browse_cards
 from web.live import LiveEngine, saved_market
 from web.auth import API_TOKEN, authorized
+from web import binance_account as BA
+from web import binance_orders as BO
 
 STATIC = Path(__file__).resolve().parent / "static"
 BINANCE_GUIDE = STATIC / "binance-guide"
@@ -128,6 +130,43 @@ def api_heat(since: int = 0):
 @app.get("/api/trace")
 def api_trace():
     return _read('trace')
+
+
+@app.get("/api/account/status")
+def api_account_status():
+    return {"configured": BA.configured(), "mode": "read_only", "live_orders_enabled": False}
+
+
+@app.post("/api/account/credentials")
+async def api_account_credentials(req: Request):
+    body = await req.json()
+    BA.store_credentials(str(body.get("api_key", "")), str(body.get("api_secret", "")))
+    return {"ok": True, "configured": BA.configured(), "mode": "read_only"}
+
+
+@app.get("/api/account/spot")
+def api_account_spot():
+    return BA.spot_account()
+
+
+@app.get("/api/account/futures")
+def api_account_futures():
+    return BA.futures_account()
+
+
+@app.get("/api/trading/status")
+def api_trading_status():
+    return BO.status()
+
+
+@app.post("/api/trading/preview")
+async def api_trading_preview(req: Request):
+    return BO.preview(**(await req.json()))
+
+
+@app.post("/api/trading/order")
+async def api_trading_order(req: Request):
+    return BO.submit(**(await req.json()))
 
 
 @app.post("/api/toggle")

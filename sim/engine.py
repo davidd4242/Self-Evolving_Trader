@@ -25,6 +25,12 @@ class ZonePlan:
     lower: float          # 下方价（支撑）
     reason: str = ""
     skip: int = 0         # 0=正常做；>0=跳过这么多根 K 线再重新判
+    news_relevance: str = "uncertain"
+    news_effect: str = ""
+    news_confidence: float = 0.0
+    news_used: bool = False
+    news_changed_decision: bool = False
+    news_decision_delta: str = ""
 
 
 @dataclass
@@ -46,6 +52,12 @@ class BarDecision:
     lower: float = 0.0    # 这一根 AI 重判的下方支撑（0=没给，不更新）
     market_context: dict = field(default_factory=dict)
     flow_effect: str = ""
+    news_relevance: str = "uncertain"
+    news_effect: str = ""
+    news_confidence: float = 0.0
+    news_used: bool = False
+    news_changed_decision: bool = False
+    news_decision_delta: str = ""
 
 
 class Decider(Protocol):

@@ -23,6 +23,7 @@ import pandas as pd
 from sim import config as C, data as D, cards as CARDS, labels as LAB
 from sim import llm as LLM
 from sim.news import OfficialNews
+from sim.external_context import context as external_context
 from web import orderflow as OF
 from sim.engine import EpisodeRunner
 from sim.ai_decider import AIDecider
@@ -33,6 +34,8 @@ from . import heat as HEAT
 from . import mt5_feed as MT5
 from . import tradingview_feed as TV
 from .binance_kline_ws import KlineStream
+from . import binance_account as BA
+from . import binance_orders as BO
 from . import live_checkpoint as checkpoint
 
 ROOT = C.ROOT
@@ -289,6 +292,9 @@ class LiveEngine:
         if instance_id:
             self._checkpoint_path = LIVE_EP_DIR / f'.active_{instance_id}.json.gz'
         self._offline_end = -1
+        self._connection_lost_at = None
+        self._recovery_pending = None
+        self._recovery_summary = ""
         self._restored_id = None
         self._save_failed = False
         self._poll_wakeup = threading.Event()
@@ -632,6 +638,14 @@ class LiveEngine:
         price = fm["close"] if fm else float(updated["close"].iloc[-1])
         # 指标和大周期成功后才一起提交主图游标与决策队列，失败留待下轮补抓。
         with self.lock:
+            if getattr(self, "_connection_lost_at", None) is not None and len(fresh):
+                self._recovery_pending = {
+                    "lost_at": self._connection_lost_at,
+                    "bars": len(fresh),
+                    "from": int(fresh["time"].iloc[0]),
+                    "to": int(fresh["time"].iloc[-1]),
+                }
+                self._connection_lost_at = None
             self.m15, self.forming, self.price = updated, fm, price
             if getattr(self, '_order_window', None) is not None and fm:
                 self._observe_after_order(fm)
@@ -665,6 +679,8 @@ class LiveEngine:
                 name = _SOURCE_NAMES[self.source]
                 with self.lock:
                     self.error = f"{name}行情获取失败：{e}"
+                    if self._connection_lost_at is None:
+                        self._connection_lost_at = time.time()
                     self.connectivity_failed = (
                         (self.source == "binance" and isinstance(e, F.FeedUnavailable))
                         or (self.source == "tradingview" and isinstance(e, TV.FeedUnavailable))
@@ -748,6 +764,9 @@ class LiveEngine:
         if j is None:
             if self._check_live_execution(df):
                 return 0
+            if getattr(self, "_recovery_pending", None) and not self.ai_busy:
+                self._run_recovery_analysis(df)
+                return 0
             if not self._decision_requested:
                 return 0.5
             self._decision_requested = False
@@ -791,6 +810,35 @@ class LiveEngine:
                 bar_close=float(df['close'].iloc[j]),
             )
         return 0
+
+    def _run_recovery_analysis(self, df):
+        """Summarize bars seen after a feed outage without creating stale orders."""
+        with self.lock:
+            info = dict(self._recovery_pending or {})
+            self._recovery_pending = None
+            frame = df.tail(C.CONTEXT_BARS).copy()
+            symbol, interval = self.symbol, self.interval
+        if not info or frame.empty:
+            return
+        try:
+            cfg = LLM.model_config()
+            rows = []
+            for _, b in frame.tail(24).iterrows():
+                rows.append(f"{int(b['time'])} O={b['open']} H={b['high']} L={b['low']} C={b['close']} V={b.get('tick_volume', 0)}")
+            system = ("你是断线恢复分析器。只总结行情恢复后观察到的走势、结构变化、波动和风险。"
+                      "不要补发断线期间的过期交易信号，不要创建挂单，不要假设未知新闻。")
+            user = (f"市场 {symbol} {interval}。行情曾短暂断线，恢复后补回 {info['bars']} 根已收盘K线，"
+                    f"时间范围 {info['from']} 到 {info['to']}。请根据以下最近K线输出简洁恢复摘要，"
+                    "最后明确当前是否需要重新等待确认。\n" + "\n".join(rows))
+            text, _ = LLM.chat(system, user, max_tokens=800, temperature=0.2,
+                               model_override=cfg.get("model"),
+                               reasoning_effort_override=cfg.get("reasoning_effort", "high"))
+            with self.lock:
+                self._recovery_summary = text.strip()
+        except Exception as exc:
+            _LOG.warning("断线恢复分析失败：%s", type(exc).__name__)
+            with self.lock:
+                self._recovery_summary = "断线期间的K线已补齐，但恢复摘要暂时不可用。"
 
     def _dispatch_feishu(self, messages: list[str], name: str = "feishu-notify"):
         if getattr(self, '_stop_event', None) and self._stop_event.is_set():
@@ -1083,6 +1131,7 @@ class LiveEngine:
         self.news = getattr(self, "news", None) or OfficialNews()
         self.ai.news_provider = lambda phase: self.news.summary(
             model=LLM.news_model(), effort=LLM.news_reasoning_effort())
+        self.ai.external_context_provider = lambda: external_context(self.symbol)
         self.ai.flow_enabled = lambda: bool(self.orderflow_on)
         # 本地历史报价属于固定品种和周期，不能用于实时行情的同根先后判定。
         self.runner = EpisodeRunner(self.ai, self._next_id(), use_ticks=False)
@@ -1160,6 +1209,8 @@ class LiveEngine:
             "heat_ai": self.heat_ai_on,
             "feishu_configured": bool(self.feishu_webhook_url),
             "model": LLM.model_config(),
+            "account": {"configured": BA.configured(), "mode": "read_only",
+                        "live_orders_enabled": False, "trading_gate": BO.status()},
         }
 
     def test_feishu(self) -> dict:
@@ -1507,9 +1558,14 @@ class LiveEngine:
                 "plan": None if plan is None else {
                     "cycle": plan.cycle, "upper": plan.upper, "lower": plan.lower,
                     "reason": plan.reason, "skip": plan.skip,
+                    "news_relevance": plan.news_relevance, "news_effect": plan.news_effect,
+                    "news_confidence": plan.news_confidence, "news_used": plan.news_used,
+                    "news_changed_decision": plan.news_changed_decision,
+                    "news_decision_delta": plan.news_decision_delta,
                     "upper_band": list(ub) if ub else None,
                     "lower_band": list(lb) if lb else None},
                 "news_summary": getattr(self.ai, "news_summary", "") if self.ai else "",
+                "recovery_summary": self._recovery_summary,
                 "position": pos_v,
                 "pending": pend_v,
                 "tentative_fill": tent,

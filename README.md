@@ -203,6 +203,14 @@ $env:AI_API_KEY = "your-key"
 会在 `web/.api_token` 生成权限为仅当前用户可读的随机 token，浏览器从首页取得
 HttpOnly cookie 后自动访问 API。
 
+macOS 使用手动 launchd 模式。登录不会自动启动；手动启动后，如果服务异常退出会自动重启，
+执行停止脚本会卸载任务，不会被重新拉起。执行下面两个脚本控制服务：
+
+```bash
+./start_trader_macos.sh  # 启动
+./stop_trader_macos.sh   # 停止
+```
+
 设置页也支持“本机 Codex CLI”。该模式通过本机已登录的 `codex exec` 运行，模型名和
 推理强度（low、medium、high）可以单独选择，CLI 使用只读沙盒，不需要在项目里保存
 Codex API Key。
@@ -210,6 +218,27 @@ Codex API Key。
 实盘看盘现在可附加只读官方新闻上下文。第一版使用美联储货币政策和讲话 RSS，新闻由
 `NEWS_MODEL`（默认 `gpt-6.2-sol`）低推理摘要，再交给当前决策模型。新闻只作为提示词
 上下文，不生成交易动作；没有新闻时会明确标记为不可用。
+
+官方 CFTC 黄金和加密货币 COT 卡保存在 `knowledge/cards_external/`，会按当前品种
+注入提示词作为“外部市场背景卡”。它们不会进入正式胜负统计，也不会单独触发交易动作。
+
+币安账户接入目前是只读模式。若要读取账户数据，只在本机环境变量中设置密钥，建议在
+币安后台关闭交易和提款权限：
+
+```bash
+export BINANCE_API_KEY='your-read-only-key'
+export BINANCE_API_SECRET='your-read-only-secret'
+```
+
+macOS 也可以使用 Keychain 配置，避免把凭据放进环境变量：
+
+```bash
+./configure_binance_readonly_macos.sh
+```
+
+密钥不会写入网页、Git 或项目配置文件。真实订单接口目前没有开放，账户页面会显示
+`live_orders_enabled: false`。订单适配层只提供本地预览和参数校验，`submit` 硬闸门会
+直接拒绝真实订单，必须先完成外部安全审计，再单独进行显式启用。
 
 **回测基准**：改引擎/规则后 `python -m sim.dummy_decider`（假 AI，不走提示词）应仍输出固定的一组统计；数字没变说明引擎行为没变。基准数值记录在本地，不随仓库公开。
 

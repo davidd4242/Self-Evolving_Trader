@@ -65,6 +65,8 @@
 
   const m15 = makeChart($("m15Chart"));
   const m15c = m15.addCandlestickSeries(candleOpts);
+  const m15line = m15.addLineSeries({ color: C.accent, lineWidth: 2, priceLineColor: C.accent,
+                                     priceLineVisible: false, lastValueVisible: false });
   const m15e = m15.addLineSeries({ color: C.ema, lineWidth: 2, priceLineVisible: false,
                                    lastValueVisible: false, crosshairMarkerVisible: false });
   const h1 = makeChart($("h1Chart"), { timeScale: { borderColor: "rgba(120,190,235,0.14)", rightOffset: 8,
@@ -72,6 +74,8 @@
                        localization: { timeFormatter: t => mdhm(t),
                                        priceFormatter: p => subMode === "vol" ? fmtVol(p) : p.toFixed(digits) } });
   const h1c = h1.addCandlestickSeries(candleOpts);
+  const h1line = h1.addLineSeries({ color: C.accent, lineWidth: 2, priceLineColor: C.accent,
+                                   priceLineVisible: false, lastValueVisible: false });
   const h1e = h1.addLineSeries({ color: C.ema, lineWidth: 2, priceLineVisible: false,
                                  lastValueVisible: false, crosshairMarkerVisible: false });
 
@@ -83,6 +87,7 @@
                                    crosshairMarkerVisible: true });
   h1.priceScale("cvd").applyOptions({ visible: false, scaleMargins: { top: 0.1, bottom: 0.1 } });
   let subMode = localStorage.getItem("subMode") === "htf" ? "htf" : "vol";
+  let chartMode = localStorage.getItem("chartMode") === "line" ? "line" : "candle";
   let lastH1Len = 0, baseTagTxt = "", highTagTxt = "";
   let lastM15Bars = [], lastH1Bars = [], lastForming = null, lastFormingH1 = null;
   let lastClosedCvd = 0, hasCvdData = false;
@@ -121,14 +126,18 @@
       h1cvd.setData([]);
     }
     if (vol) $("h1Title").textContent = hasCvdData ? "成交量 · CVD" : "成交量";
-    h1c.setData(vol ? [] : h1bars.map(b => ({ time: b.time, open: b.open, high: b.high,
-                                              low: b.low, close: b.close })));
+    const h1ohlc = h1bars.map(b => ({ time: b.time, open: b.open, high: b.high,
+                                      low: b.low, close: b.close }));
+    h1c.setData(vol || chartMode === "line" ? [] : h1ohlc);
+    h1line.setData(vol || chartMode !== "line" ? [] : h1ohlc.map(b => ({ time: b.time, value: b.close })));
     h1e.setData(vol ? [] : h1bars.filter(b => b.ema20 != null).map(b => ({ time: b.time, value: b.ema20 })));
   }
 
   function applySubMode() {
     const vol = subMode === "vol";
-    h1c.applyOptions({ visible: !vol }); h1e.applyOptions({ visible: !vol });
+    h1c.applyOptions({ visible: !vol && chartMode !== "line" });
+    h1line.applyOptions({ visible: !vol && chartMode === "line" });
+    h1e.applyOptions({ visible: !vol });
     h1v.applyOptions({ visible: vol }); h1cvd.applyOptions({ visible: vol });
     renderSubBars();
     $("h1Title").textContent = vol ? (hasCvdData ? "成交量 · CVD" : "成交量") : "大方向";
@@ -162,7 +171,7 @@
     if (n === digits) return;
     digits = n;
     const priceFormat = { type: "price", precision: n, minMove: Number((10 ** -n).toFixed(n)) };
-    [m15c, m15e, h1c, h1e].forEach(x => x.applyOptions({ priceFormat }));
+    [m15c, m15line, m15e, h1c, h1line, h1e].forEach(x => x.applyOptions({ priceFormat }));
     heatSig = ""; tlSig = "";
   }
   const noteDigits = values => setDigits(values.reduce((d, v) => Math.max(d, decimalsOf(v)), digits));
@@ -202,7 +211,7 @@
     if (!d || view !== current) return;
     if (d.booting) {
       if (lastMarket) {
-        [m15c, m15e, h1c, h1e, h1v, h1cvd].forEach(series => series.setData([]));
+        [m15c, m15line, m15e, h1c, h1line, h1e, h1v, h1cvd].forEach(series => series.setData([]));
         startMarket("");
       }
       return;
@@ -215,6 +224,9 @@
     if (m.length !== lastM15Len || lastT !== lastM15T) {
       noteDigits(m.slice(-80).flatMap(b => [b.open, b.high, b.low, b.close]));
       m15c.setData(m);
+      m15line.setData(m.map(b => ({ time: b.time, value: b.close })));
+      m15c.applyOptions({ visible: chartMode !== "line" });
+      m15line.applyOptions({ visible: chartMode === "line" });
       m15e.setData(d.m15.filter(b => b.ema20 != null).map(b => ({ time: b.time, value: b.ema20 })));
       lastM15Len = m.length; lastM15T = lastT;
       barTimes = new Set(m.map(b => b.time));
@@ -232,6 +244,7 @@
     }
     if (d.forming) {
       m15c.update(d.forming); barTimes.add(d.forming.time);
+      m15line.update({ time: d.forming.time, value: d.forming.close });
       lastForming = d.forming;
       if (subMode === "vol") {
         h1v.update(volBar(d.forming));   // 正在走的这根也显示成交量
@@ -243,7 +256,10 @@
     lastBarT = Math.max(lastM15T, d.forming ? d.forming.time : 0);
     if (d.forming_h1) {
       lastFormingH1 = d.forming_h1;
-      if (subMode === "htf") h1c.update(d.forming_h1);
+      if (subMode === "htf") {
+        h1c.update(d.forming_h1);
+        h1line.update({ time: d.forming_h1.time, value: d.forming_h1.close });
+      }
     }
   }
 
@@ -279,8 +295,9 @@
     const sig = JSON.stringify(lines);
     if (sig === plSig) return;
     plSig = sig;
-    priceLines.forEach(l => m15c.removePriceLine(l));
-    priceLines = lines.map(([price, color, title]) => m15c.createPriceLine({
+    priceLines.forEach(l => { try { m15c.removePriceLine(l); } catch {} try { m15line.removePriceLine(l); } catch {} });
+    const mainSeries = chartMode === "line" ? m15line : m15c;
+    priceLines = lines.map(([price, color, title]) => mainSeries.createPriceLine({
       price, color, title, lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true }));
   }
 
@@ -308,7 +325,11 @@
       text: e.text,
     })).sort((a, b) => a.time - b.time);
     const sig = JSON.stringify(markers);
-    if (sig !== mkSig) { mkSig = sig; m15c.setMarkers(markers); }
+    if (sig !== mkSig) {
+      mkSig = sig;
+      m15c.setMarkers(chartMode === "line" ? [] : markers);
+      m15line.setMarkers(chartMode === "line" ? markers : []);
+    }
   }
 
   /* ---------- 覆盖层：区间带 + 事件竖线 ---------- */
@@ -891,11 +912,23 @@
       <div class="phase-sub">${ph[2]}</div></div></div>
       ${skipping && p && p.reason ? `<div class="skip-why">${cycleChip(p.cycle)}<span class="muted small">跳过原因</span></div><div class="reason">${esc(p.reason)}</div>` : ""}</div>`;
     parts.push(["stage", h]);
-    if (s.news_summary) {
+    if (s.news_summary || (s.ai && s.ai.phase !== "planning")) {
+      const newsText = s.news_summary || "下一次 AI 分析时会读取官方新闻并生成摘要。当前没有新的新闻摘要。";
+      const audit = s.last_decision || s.plan || {};
+      const auditText = audit.news_relevance ?
+        `<div class="news-audit"><span>采用：${audit.news_used ? "是" : "否"}</span><span>相关性：${esc(audit.news_relevance)}</span><span>可信度：${Math.round(Number(audit.news_confidence || 0) * 100)}%</span></div>` : "";
       h = `<div class="card news-card"><div class="card-h"><span class="card-t">NEWS · 新闻分析</span>
         <span class="muted small">只作参考，不直接产生交易动作</span></div>
-        <div class="reason news-summary">${esc(s.news_summary)}</div></div>`;
+        ${auditText}<div class="reason news-summary">${esc(newsText)}</div>
+        ${audit.news_effect ? `<div class="set-hint">影响：${esc(audit.news_effect)}</div>` : ""}
+        ${audit.news_decision_delta ? `<div class="set-hint">决策变化：${esc(audit.news_decision_delta)}</div>` : ""}</div>`;
       parts.push(["news", h]);
+    }
+    if (s.recovery_summary) {
+      h = `<div class="card recovery-card"><div class="card-h"><span class="card-t">RECOVERY · 断线恢复分析</span>
+        <span class="muted small">只总结补回的行情，不追发旧信号</span></div>
+        <div class="reason recovery-summary">${esc(s.recovery_summary)}</div></div>`;
+      parts.push(["recovery", h]);
     }
     if (p && !skipping) {
       h = `<div class="card"><div class="card-h"><span class="card-t">ZONE · 区间</span>${cycleChip(p.cycle)}</div>
@@ -1309,6 +1342,17 @@
           <a class="icon-btn source-control source-register" href="/static/binance-guide/index.html" target="_blank" rel="noopener noreferrer">注册币安账户</a>
         </div>` : ""}</div>`)}
 
+      <div class="card account-card"><div class="card-h"><span class="card-t">ACCOUNT · 币安账户</span>
+        <span class="muted small">${CFG.account && CFG.account.configured ? "已配置只读接口" : "未连接"}</span></div>
+        <div class="set-row"><label>账户模式</label><span class="set-val">只读 · 不下单</span></div>
+        <div class="set-row"><label for="accountApiKey">API Key</label><input class="txt w" id="accountApiKey" type="password" autocomplete="off" placeholder="仅本机 Keychain"></div>
+        <div class="set-row"><label for="accountApiSecret">API Secret</label><input class="txt w" id="accountApiSecret" type="password" autocomplete="off" placeholder="仅本机 Keychain"></div>
+        <div class="set-row settings-actions"><button type="button" class="icon-btn" id="saveAccount">保存到本机 Keychain</button><span class="muted small" id="accountStatus" role="status"></span></div>
+        <div class="set-row settings-actions"><button type="button" class="icon-btn" id="refreshAccount">读取账户状态</button><span class="muted small" id="accountStatus" role="status"></span></div>
+        <div class="set-hint mono" id="accountOutput"></div>
+        <div class="set-hint">账户密钥只从本机环境变量读取，不会写入网页或项目文件。请使用关闭交易和提款权限的 API Key。真实订单闸门当前固定关闭。</div>
+      </div>
+
       ${group("model", `
       <div class="card"><div class="card-h"><span class="card-t">MODEL · 模型</span>
         <span class="muted small">${M.backend === "codex-cli" ? "Codex CLI" : (M.is_custom ? "自定义" : "默认网关")}</span></div>
@@ -1424,6 +1468,43 @@
     bindTablist($("setNav"), b => showSettingsGroup(b.dataset.group));
     showSettingsGroup(setGroup);
     if (S && !S.booting) updateAtrPts(S);
+    $("refreshAccount").onclick = async () => {
+      const status = $("accountStatus"), output = $("accountOutput");
+      status.textContent = "读取中…"; output.textContent = "";
+      try {
+        const st = await readView('/api/account/status');
+        status.textContent = st && st.configured ? "已读取" : "未配置 API Key";
+        if (!st || !st.configured) return;
+        const spotRes = await fetch('/api/account/spot', { cache: 'no-store' });
+        if (!spotRes.ok) throw new Error("现货账户读取失败，请确认 API Key 有读取权限");
+        const spot = await spotRes.json();
+        status.classList.remove("account-risk");
+        status.textContent = "连接成功，请在 Binance 后台确认 Key 权限";
+        let text = `现货资产 ${spot.balances.length} 项`;
+        if (CFG.source === "binance") {
+          const futuresRes = await fetch('/api/account/futures', { cache: 'no-store' });
+          if (futuresRes.ok) {
+            const futures = await futuresRes.json();
+            text += ` · 合约持仓 ${futures.positions.length} 项`;
+          } else {
+            text += " · 合约读取失败（需要合约读取权限）";
+          }
+        }
+        output.textContent = text + ` · 真实下单闸门 ${st.live_orders_enabled ? "开启" : "关闭"}`;
+      } catch (e) { status.textContent = e.message || "读取失败，请检查只读 API 配置"; }
+    };
+    $("saveAccount").onclick = async () => {
+      const status = $("accountStatus"), key = $("accountApiKey").value, secret = $("accountApiSecret").value;
+      if (!key || !secret) { status.textContent = "请填写 Key 和 Secret"; return; }
+      status.textContent = "保存中…";
+      try {
+        const res = await fetch('/api/account/credentials', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ api_key: key, api_secret: secret }) });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
+        $("accountApiKey").value = $("accountApiSecret").value = "";
+        status.textContent = "已保存到本机 Keychain";
+      } catch (e) { status.textContent = e.message || "保存失败"; }
+    };
 
     $("setSource").value = CFG.source; $("setSym").value = CFG.symbol; $("setTf").value = CFG.interval;
     const applyMarket = async (body) => {
@@ -1679,6 +1760,16 @@
     if ($("legend").classList.contains("open") && !e.target.closest("#legend, #legendBtn")) toggleLegend(false);
   });
   $("fitBtn").onclick = () => m15.timeScale().scrollToRealTime();
+  $("chartModeBtn").onclick = () => {
+    chartMode = chartMode === "line" ? "candle" : "line";
+    localStorage.setItem("chartMode", chartMode);
+    $("chartModeBtn").textContent = chartMode === "line" ? "K线" : "折线";
+    m15c.applyOptions({ visible: chartMode !== "line" });
+    m15line.applyOptions({ visible: chartMode === "line" });
+    renderSubBars();
+    setPriceLines(S || {});
+  };
+  $("chartModeBtn").textContent = chartMode === "line" ? "K线" : "折线";
   $("aiToggle").onclick = async () => {
     if (!S || mutating) return;
     const current = view, btn = $("aiToggle");

@@ -28,6 +28,7 @@ class AIDecider:
         self.last_trace = None          # 最近一次调用的回放数据(prompt/卡/原始输出)
         self.extra_context = None       # 兼容原有文字回调
         self.news_provider = None       # 可选的只读官方新闻摘要提供器
+        self.external_context_provider = None
         self.news_summary = ""
         self.market_provider = None
         self.market_context = {}
@@ -93,6 +94,12 @@ class AIDecider:
                 self.news_summary = news
             except Exception:
                 _LOG.exception("官方新闻上下文不可用")
+        external = ""
+        if self.external_context_provider is not None:
+            try:
+                external = self.external_context_provider() or ""
+            except Exception:
+                _LOG.exception("外部市场背景卡不可用")
         market = ""
         if self.market_context:
             from microstructure.context import describe
@@ -102,7 +109,7 @@ class AIDecider:
                 market = self.extra_context(phase) or ""
             except Exception:
                 market = ""
-        return "\n\n".join(x for x in (market, news) if x)
+        return "\n\n".join(x for x in (market, news, external) if x)
 
     def _include_flow(self) -> bool:
         fn = getattr(self, "flow_enabled", None)
@@ -178,7 +185,8 @@ class AIDecider:
         self.last_cycle = cycle
         self._end_turn()
         return ZonePlan(cycle=cycle, upper=upper, lower=lower,
-                        reason=str(d.get("reason", "")), skip=skip)
+                        reason=str(d.get("reason", "")), skip=skip,
+                        **_news_audit(d))
 
     def decide(self, ctx: pd.DataFrame, state: EpisodeState, *, phase: str = "decide") -> BarDecision:
         # 用上一根模型报告的周期选 seed 和卡（第一根用开局 plan 的周期）。
@@ -256,6 +264,7 @@ class AIDecider:
             upper=_f(d.get("upper")),
             lower=_f(d.get("lower")),
             reason=str(d.get("reason", "")),
+            **_news_audit(d),
         )
 
     def _ask_json(self, system, user, max_tokens, phase):
@@ -309,6 +318,22 @@ def _f(v):
         return float(v)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _news_audit(d: dict) -> dict:
+    relevance = str(d.get("news_relevance") or "uncertain").lower()
+    if relevance not in {"relevant", "not_relevant", "uncertain"}:
+        relevance = "uncertain"
+    try:
+        confidence = max(0.0, min(1.0, float(d.get("news_confidence", 0) or 0)))
+    except (TypeError, ValueError, OverflowError):
+        confidence = 0.0
+    return {"news_relevance": relevance,
+            "news_effect": str(d.get("news_effect") or "")[:500],
+            "news_confidence": confidence,
+            "news_used": bool(d.get("news_used", False)),
+            "news_changed_decision": bool(d.get("news_changed_decision", False)),
+            "news_decision_delta": str(d.get("news_decision_delta") or "")[:500]}
 
 
 def _clip_skip(v) -> int:

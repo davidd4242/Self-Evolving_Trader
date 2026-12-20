@@ -281,6 +281,7 @@ def build_plan_prompt(warmup: pd.DataFrame, min_gap: float = 0.0,
         if pv_txt:
             parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与下方 K 线一致，参考，不是规则）】\n" + pv_txt)
     parts.append(f"【当前周期 {base}（0=最新）】\n" + bars_to_text(warmup, C.CONTEXT_BARS, include_flow=include_flow))
+    parts.insert(0, "【新闻采用审计】必须填写 news_relevance（relevant/not_relevant/uncertain）、news_effect、news_confidence（0到1）、news_used（true/false）、news_changed_decision（true/false）、news_decision_delta。新闻只可影响判断理由，不能直接触发交易动作。")
     return system, "\n\n".join(parts)
 
 
@@ -392,6 +393,7 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
         if pv_txt:
             parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与下方 K 线一致，参考，不是规则）】\n" + pv_txt)
     parts.append(f"【当前周期 {base}（0=最新）】\n" + bars_to_text(ctx, C.CONTEXT_BARS, include_flow=include_flow))
+    parts.insert(0, "【新闻采用审计】必须填写 news_relevance（relevant/not_relevant/uncertain）、news_effect、news_confidence（0到1）、news_used（true/false）、news_changed_decision（true/false）、news_decision_delta。新闻只可影响判断理由，不能直接触发交易动作。")
     user = "\n\n".join(parts)
     return system, user
 

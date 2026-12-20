@@ -348,6 +348,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .news-card { border-color: rgba(56,189,248,.3); background: linear-gradient(180deg, rgba(12,30,48,.78), rgba(11,17,27,.72)); }
 .news-card .card-t { color: #bae6fd; }
 .news-summary { max-height: 220px; color: #cce8f7; }
+.news-audit { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.news-audit span { padding: 3px 8px; border: 1px solid rgba(56,189,248,.25); border-radius: 999px; color: #bae6fd; font: 600 11px var(--mono); }
+.recovery-card { border-color: rgba(167,139,250,.34); background: linear-gradient(180deg, rgba(35,24,60,.66), rgba(11,17,27,.72)); }
+.recovery-card .card-t { color: #ddd6fe; }
+.recovery-summary { max-height: 220px; color: #e9e3ff; }
+.account-card { border-color: rgba(94,234,212,.28); }
+.account-risk { color: var(--down) !important; font-weight: 700; }
 .muted { color: var(--muted); } .small { font-size: 11.5px; } .mono { font-family: var(--mono); }
 .empty { text-align: center; color: var(--muted); padding: 26px 0; font-size: 12.5px; }
 
