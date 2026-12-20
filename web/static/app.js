@@ -1193,7 +1193,16 @@
       </div>
 
       <div class="card"><div class="card-h"><span class="card-t">MODEL · 模型</span>
-        <span class="muted small">${CFG.model && CFG.model.is_custom ? "自定义" : "默认网关"}</span></div>
+        <span class="muted small">${CFG.model && CFG.model.backend === "codex-cli" ? "Codex CLI" : (CFG.model && CFG.model.is_custom ? "自定义" : "默认网关")}</span></div>
+        <div class="set-row"><label for="setBackend">模型来源</label>
+          <select class="sel w" id="setBackend">
+            <option value="http" ${(CFG.model && CFG.model.backend !== "codex-cli") ? "selected" : ""}>OpenAI 兼容 API</option>
+            <option value="codex-cli" ${(CFG.model && CFG.model.backend === "codex-cli") ? "selected" : ""}>本机 Codex CLI</option>
+          </select></div>
+        <div class="set-row"><label for="setReasoning">推理强度</label>
+          <select class="sel w" id="setReasoning">
+            ${["low", "medium", "high"].map(x => `<option value="${x}" ${(CFG.model && CFG.model.reasoning_effort === x) ? "selected" : ""}>${x}</option>`).join("")}
+          </select></div>
         <div class="set-row"><label>API URL</label>
           <input class="txt w" id="setBase" placeholder="https://.../v1" value="${esc(CFG.model ? CFG.model.base : "")}"></div>
         <div class="set-row"><label>模型名</label>
@@ -1345,12 +1354,32 @@
       showVP = $("setVP").checked; localStorage.setItem(displayKey("showVP"), showVP ? "1" : "0"); applyHeatToggle();
     };
     $("openTokenGuide").onclick = () => $("tokenGuideDialog").showModal();
+    const syncModelBackend = () => {
+      const codex = $("setBackend").value === "codex-cli";
+      if (codex) {
+        $("setBase").value = "codex-cli://local";
+        $("setBase").disabled = true;
+        $("setKey").value = "";
+        $("setKey").disabled = true;
+        $("setKey").placeholder = "Codex CLI 使用本机登录，不需要 API Key";
+      } else {
+        $("setBase").disabled = false;
+        $("setKey").disabled = false;
+        const m = CFG.model || {};
+        $("setBase").value = m.backend === "codex-cli" ? "" : (m.base || "");
+        $("setKey").placeholder = m.has_key ? (m.key_mask + "（留空=不改）") : "填入你的 Key";
+      }
+    };
+    $("setBackend").onchange = syncModelBackend;
+    syncModelBackend();
     $("saveModel").onclick = async () => {
       const msg = $("modelMsg"); msg.textContent = "保存中…";
+      const codex = $("setBackend").value === "codex-cli";
       const r = await postCfg({ model: {
-        base: $("setBase").value.trim(),
+        base: codex ? "codex-cli://local" : $("setBase").value.trim(),
         model: $("setModel").value.trim(),
         key: $("setKey").value,          // 留空=后端不改
+        reasoning_effort: $("setReasoning").value,
       }});
       if (r) {
         CFG = r.config; $("setKey").value = "";

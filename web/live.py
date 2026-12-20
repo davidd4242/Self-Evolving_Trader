@@ -1155,7 +1155,11 @@ class LiveEngine:
         # 模型 base/model/key（key 留空=不改）
         m = body.get("model")
         if isinstance(m, dict) and ("base" in m or "model" in m or "key" in m):
-            LLM.set_overrides(base=m.get("base"), model=m.get("model"), key=m.get("key"))
+            try:
+                LLM.set_overrides(base=m.get("base"), model=m.get("model"),
+                                  key=m.get("key"), reasoning_effort=m.get("reasoning_effort"))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
             changed.append("模型")
         # 品种/周期切换走 request_switch（会作废当前局重开）
         if any(k in body for k in ("symbol", "interval", "source")):

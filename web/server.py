@@ -20,6 +20,7 @@ from sim import config as C
 from sim.config import CYCLES
 from web.card_browser import browse_cards
 from web.live import LiveEngine, saved_market
+from web.auth import API_TOKEN, authorized
 
 STATIC = Path(__file__).resolve().parent / "static"
 BINANCE_GUIDE = STATIC / "binance-guide"
@@ -29,6 +30,31 @@ PORT = 8777
 RUN_ID = uuid4().hex
 
 app = FastAPI(title="Self-Evolving Trader Live")
+
+_TRUSTED_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _trusted_host(request: Request) -> bool:
+    raw = (request.headers.get("host") or "").strip()
+    host = raw[1:raw.find("]")] if raw.startswith("[") and "]" in raw else raw.split(":", 1)[0]
+    host = host.lower()
+    return host in _TRUSTED_HOSTS
+
+
+@app.middleware("http")
+async def require_api_auth(request: Request, call_next):
+    """Protect every dashboard API route with a local bearer token/cookie."""
+    if not _trusted_host(request):
+        return JSONResponse({"detail": "不接受未信任的 Host"}, status_code=421)
+    if request.url.path.startswith("/api/") and not authorized(
+            request.headers.get("authorization"), request.cookies.get("trader_api_token")):
+        return JSONResponse({"detail": "需要 API token"}, status_code=401,
+                            headers={"WWW-Authenticate": "Bearer"})
+    response = await call_next(request)
+    if request.url.path == "/":
+        response.set_cookie("trader_api_token", API_TOKEN, httponly=True,
+                            samesite="strict", secure=False, path="/")
+    return response
 manager = None
 if C.MULTI_MARKET_ENABLED:
     from web.markets import MarketManager

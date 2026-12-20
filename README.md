@@ -187,6 +187,26 @@ python -m sim.dummy_decider                 # 假 AI 回测基准
 python viz\serve.py                         # 回放器（先停掉实战服务，端口相同）
 ```
 
+### 模型接口安全设置
+
+模型请求只发送到白名单域名，默认是 `api.deepseek.com`。API Key 只从
+`AI_API_KEY` 或设置页读取，不再包含内置凭据或备用模型路由。
+
+如需使用其他 OpenAI 兼容服务，先设置允许的精确域名，再在页面填写接口地址：
+
+```powershell
+$env:AI_ALLOWED_MODEL_DOMAINS = "api.deepseek.com,api.example.com"
+$env:AI_API_KEY = "your-key"
+```
+
+看盘 API 需要 Bearer token。设置 `TRADER_API_TOKEN` 可固定 token；未设置时程序
+会在 `web/.api_token` 生成权限为仅当前用户可读的随机 token，浏览器从首页取得
+HttpOnly cookie 后自动访问 API。
+
+设置页也支持“本机 Codex CLI”。该模式通过本机已登录的 `codex exec` 运行，模型名和
+推理强度（low、medium、high）可以单独选择，CLI 使用只读沙盒，不需要在项目里保存
+Codex API Key。
+
 **回测基准**：改引擎/规则后 `python -m sim.dummy_decider`（假 AI，不走提示词）应仍输出固定的一组统计；数字没变说明引擎行为没变。基准数值记录在本地，不随仓库公开。
 
 ## 已知问题

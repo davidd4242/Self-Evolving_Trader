@@ -10,6 +10,7 @@ import pytest
 
 from sim import config as C
 from web import live, markets
+from web.auth import API_TOKEN
 
 
 @pytest.fixture
@@ -133,7 +134,8 @@ def test_http_routes_without_lifespan(factory, monkeypatch, enabled):
 
     async def run():
         transport = httpx.ASGITransport(app=server.app)
-        async with httpx.AsyncClient(transport=transport, base_url='http://test') as client:
+        async with httpx.AsyncClient(transport=transport, base_url='http://127.0.0.1',
+                                     headers={'Authorization': f'Bearer {API_TOKEN}'}) as client:
             for endpoint in ('state', 'config'):
                 data = (await client.get('/api/' + endpoint)).json()
                 assert data['multi_market'] is enabled

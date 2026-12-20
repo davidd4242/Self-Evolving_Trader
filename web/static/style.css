@@ -45,6 +45,9 @@ body {
   line-height: 1.5;
 }
 button { font: inherit; color: inherit; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
 
 /* ---------------- 背景 ---------------- */
 .bg-layers { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
@@ -413,6 +416,17 @@ details.blk pre { margin: 0; padding: 10px; max-height: 420px; overflow: auto; w
 #tab-settings .stepper { flex-shrink: 0; }
 #tab-settings .stepper b { min-width: 40px; }
 #tab-settings .stepper span { width: 24px; text-align: center; }
+#tab-settings > .card:has(#setBackend) {
+  border-color: rgba(129,140,248,.42);
+  background: linear-gradient(180deg, rgba(24,30,56,.84), rgba(11,17,31,.78));
+  box-shadow: 0 0 22px rgba(129,140,248,.08), inset 0 1px 0 rgba(255,255,255,.05);
+}
+#tab-settings > .card:has(#setBackend) .card-t { color: #c7d2fe; }
+#setBackend, #setReasoning { min-width: 170px; border-color: rgba(129,140,248,.4); }
+#setBackend:focus, #setReasoning:focus { border-color: #a5b4fc; box-shadow: 0 0 0 3px rgba(129,140,248,.14); }
+#setBase:disabled, #setKey:disabled { opacity: .58; cursor: not-allowed; }
+#saveModel { color: #06151a; background: linear-gradient(135deg, #7ff2df, #38bdf8); border-color: rgba(127,242,223,.8); box-shadow: 0 4px 16px rgba(56,189,248,.2); }
+#saveModel:hover { color: #031017; filter: brightness(1.08); }
 .cards-summary { font-size: 12px; color: var(--muted); overflow-x: auto; }
 .cards-summary table { width: 100%; border-collapse: collapse; text-align: right; }
 .cards-summary caption { text-align: left; margin: 0 0 6px; }
@@ -487,3 +501,31 @@ details.blk pre { margin: 0; padding: 10px; max-height: 420px; overflow: auto; w
 .support-body p { margin: 0 0 12px; }
 .support-body b { color: #f5c451; font-weight: 700; }
 .support-body .support-price { font-size: 17px; }
+
+/* 可用性优先的窄屏布局 */
+@media (max-width: 980px) {
+  :root { --side-w: 340px; }
+  .topbar { gap: 10px; }
+  .ticker { gap: 10px; }
+  .price { min-width: 120px; font-size: 23px; }
+}
+@media (max-width: 760px) {
+  body { overflow: auto; }
+  .app { height: auto; min-height: 100dvh; padding: 8px; gap: 8px; }
+  .topbar { flex-wrap: wrap; padding: 8px 10px; }
+  .brand-text p { display: none; }
+  .ticker { order: 3; width: 100%; justify-content: space-between; }
+  .sym-pick { align-items: flex-start; }
+  .top-right { margin-left: auto; }
+  .main { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  .left { min-height: 620px; }
+  .side { min-height: 560px; max-height: none; }
+  .panel { border-radius: 12px; }
+  .h1-panel { flex-basis: 150px; }
+  .tab-body { padding: 8px; }
+  .set-row { align-items: flex-start; flex-wrap: wrap; }
+  .set-row label { flex: 1 0 100%; }
+  .set-row .txt.w, .set-row .sel.w, #setBackend, #setReasoning { max-width: none; width: 100%; flex: 1 0 100%; }
+  #tab-settings .settings-actions { align-items: stretch; }
+  #tab-settings .settings-actions .icon-btn { width: 100%; justify-content: center; }
+}
